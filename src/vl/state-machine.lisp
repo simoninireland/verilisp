@@ -42,7 +42,13 @@
 A synthetic state is one that's been created by the compiler as part of
 state machine elaboration."
     :initform nil
-    :reader synthetic-p))
+    :reader synthetic-p)
+   (jump-target-p
+    :documentation  "Flag indicating this state is a jump target.
+
+A jump target is one that is accessed by a GO form."
+    :initform nil
+    :accessor jump-target-p))
   (:documentation "Abstract state in a state machine.
 
 A state is essentially some code that runs in a single clock tick. The states
@@ -196,6 +202,17 @@ MARK-AS-INITIAL-STATE."
 
   (when initial-state
     (mark-as-initial-state sm state)))
+
+
+(defun successor-state (sm state)
+  "Return the successor state to STATE in machine SM."
+  (if-let ((successor-state-label (successor-state-label state)))
+    (state-machine-state-labelled sm successor-state-label)))
+
+
+(defun initial-state (sm)
+  "Return the initial state of machien SM."
+  (state-machine-state-labelled sm (initial-state-label sm)))
 
 
 (defun mark-as-initial-state (sm state)
@@ -399,7 +416,7 @@ is skipped."
 The FORMS are built into CURRENT-STATE until there is a state
 change. If a state falls-through, it lands in EXIT-STATE.
 
-Return the entry state created"
+Return the entry state created."
   (declare (optimize debug))
 
   (if (null forms)
@@ -488,7 +505,7 @@ macros like FOREVER, to keep the machine running."
 
 Empty states can be created in several ways, some of which are legal,
 especially in generated code. So we allow them to be created by
-BUILD-STATE-MACHINE an then remove them."
+BUILD-STATE-MACHINE and then remove them."
   (declare (optimize debug))
 
   (let ((states (state-machine-states sm)))
@@ -584,6 +601,88 @@ to that jump target's target."
 		       (states-alist sm))))))
 
 
+(defun mark-go-targets (sm)
+  "Mark all states that are explicit GO targets.
+
+States that are jump targets will not be removed or coalesced."
+  (let ((jump-target-state-labels (mapcar #'jump-target-state-label
+					  (remove-if (lambda (state)
+						       (not (typep state 'go-state)))
+						     (state-machine-states sm)))))
+
+    (dolist (label jump-target-state-labels)
+      (let ((s (state-machine-state-labelled sm label)))
+	(setf (jump-target-p s) t)))))
+
+
+(defun coalesce-states (sm)
+  "Merge successive states where possible.
+
+This works because the successor states form a tree from the initial state,
+where wach branch ends in with NIL (a fall-through) or a GO-STATE (an explicit
+jump). We therefore run a tree traverse starting from the initial state and
+re-writing each chain, recursing into IF branches and CASE arms."
+  (declare (optimize debug))
+
+  (labels ((coalescable-p (state)
+	     ;; test whether STATE is coalescable with its sucessor
+	     (if-let ((ss (successor-state sm state)))
+	       (and (typep ss '(or progn-state if-state case-state))
+		    (not (jump-target-p ss)))))
+
+	   (coalesce-successor-chain (state)
+	     ;; coalesce STATE if possible
+	     (typecase state
+	       (if-state
+		(let* ((then-state (coalesce-successor-chain
+				    (state-machine-state-labelled sm (then-state-label state))))
+		       (else-state (if-let ((else-label (else-state-label state)))
+				     (coalesce-successor-chain
+				      (state-machine-state-labelled sm else-label)))))
+
+		  ;; re-write the state as a PROGN
+		  (let* ((cform `(if ,(if-condition state)
+				     ,(with-implicit-progn
+					(body then-state))
+				     ,@(if else-state
+					   (list (with-implicit-progn
+						     (body else-state))))))
+			 (new-state (make-instance 'progn-state :in sm
+								:body (list cform)
+								:label (label state)
+								:successor (successor-state-label state))))
+
+		    ;; update the state in the machine
+		    (setf (cadr (assoc (label state) (states-alist sm)))
+			  new-state)
+
+		    ;; process update state for the rest of the processing
+		    (setq state new-state)))))
+
+	     (if-let ((sstate (successor-state sm state)))
+	       ;; coalesce the rest of the chain
+	       (let ((ss (coalesce-successor-chain sstate)))
+		 (when (coalescable-p state)
+		   ;; coalesce the state with its successor
+		   (mapc (curry #'append-to-body state) (body ss))
+
+		   ;; set the sucessor to be that of the successor
+		   (setf (successor-state-label state)
+			 (successor-state-label ss))
+
+		   ;; delete the now-coalesced successor
+		   (log:debug "Coalesced state ~a into state ~a" (label ss) (label state))
+		   (setf (states-alist sm)
+			 (remove-if (lambda (a)
+				      (eql (cadr a) ss))
+				    (states-alist sm))))))
+
+	     state))
+
+    (coalesce-successor-chain (initial-state sm))))
+
+
+
 ;; TODO: Allow non-removal of explicitly-named states, even if they're redundant,
 ;; so that we don't affect timing where it's critical
 
@@ -601,8 +700,14 @@ timing behaviour."
   ;; remove any empty states
   (remove-empty-states sm)
 
-  ;; remove GO states that are just further GOs
+  ;; remove GO states that are to further GOs
   (remove-go-through-states sm)
+
+  ;; mark explicit GO target states
+  (mark-go-targets sm)
+
+  ;; coalesce states
+  (coalesce-states sm)
 
   ;; return the (hopefully) improved machine
   sm)
