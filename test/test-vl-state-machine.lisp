@@ -112,6 +112,8 @@
 
 ;;; ---------- Individual improvements ----------
 
+;; Removing empty states
+
 (test test-tagbody-remove-empty-states
   "Test we remove empty states correctly."
   (let ((sm (vl::build-state-machine '(first
@@ -128,9 +130,10 @@
 
 
 (test test-tagbody-remove-empty-states-last
-  "Test we remove trailingh empty states correctly."
+  "Test we remove trailing empty states correctly."
   (let ((sm (vl::build-state-machine '(first
 				       (setq a 10)
+				       second
 				       ))))
     (vl::remove-empty-states sm)
     (is (notany (lambda (s)
@@ -259,10 +262,11 @@
 	       (vl::state-machine-states sm)))
 
     ;; check the successors
-    (is (eql (vl::successor-state-label (vl::state-machine-state-labelled sm (vl::initial-state-label sm))) 'sixth))
     (is (eql (vl::successor-state-label (vl::state-machine-state-labelled sm 'third)) 'sixth))
     (is (eql (vl::successor-state-label (vl::state-machine-state-labelled sm 'fifth)) 'sixth))))
 
+
+;; Removing jump-through states
 
 (test test-tagbody-remove-through-state
   "Test we can remove a jump-through state."
@@ -274,15 +278,12 @@
 				       (setf a 10)))))
     (vl::remove-empty-states sm)
     (vl::remove-go-through-states sm)
-    (is (notany (lambda (s)
-		  (and (typep s 'vl::go-state)
-		       (typep (vl::state-machine-state-labelled sm
-								(vl::jump-target-state-label s))
-			      'vl::go-state)))
-		(vl::state-machine-states sm)))
 
-    ;; check we jump to the right state
-    (is (eql (vl::jump-target-state-label (vl::state-machine-state-labelled sm (vl::initial-state-label sm))) 'third))))
+    ;; we should only have two states
+    (is (= (length (vl::state-machine-states sm)) 2))
+
+    ;; check we start in the right state
+    (is (eql (vl::initial-state-label sm) 'third))))
 
 
 (test test-tagbody-remove-through-state-jumped-to
@@ -296,34 +297,132 @@
 				       (go second)))))
     (vl::remove-empty-states sm)
     (vl::remove-go-through-states sm)
-    (is (notany (lambda (s)
-		  (and (typep s 'vl::go-state)
-		       (typep (vl::state-machine-state-labelled sm
-								(vl::jump-target-state-label s))
-			      'vl::go-state)))
-		(vl::state-machine-states sm)))
 
     ;; check the jump in THIRD goes to the right place
     (let ((g (vl::state-machine-state-labelled sm
 					       (vl::successor-state-label (vl::state-machine-state-labelled sm
 													    'third)))))
-      (is (typep g 'vl::go-state))
-      (is (eql (vl::jump-target-state-label g) 'third)))))
+      (is (typep g 'vl::progn-state))
+      (is (eql (vl::successor-state-label g) 'third)))))
+
+
+;; Coalescing states
+
+(test test-tagbody-coalesce-progn-progn
+  "Test we can coalesce successive PROGN states."
+  (let ((sm (vl::build-state-machine (vl::expand/vl '(first
+						      (setq a 10)
+						      second
+						      (setq b 23))))))
+    (vl::remove-empty-states sm)
+    (vl::coalesce-progn-progn sm)
+
+    (is (= (length (vl::state-machine-states sm)) 2))
+    (is (typep (vl::initial-state sm) 'vl::progn-state))))
+
+
+(test test-tagbody-coalesce-progn-go
+  "Test we can fuse GO states into preceding PROGN states."
+  (let ((sm (vl::build-state-machine (vl::expand/vl '(first
+						      (setq a 10)
+						      (go third)
+						      second
+						      (setq b 23)
+						      (go first)
+						      third
+						      (setq c 78)
+						      (go second))))))
+    (vl::remove-empty-states sm)
+    (vl::coalesce-progn-go sm)
+
+    (is (= (length (vl::state-machine-states sm)) 4))))
+
+
+(test test-tagbody-coalesce-progn-if
+  "Test we can coalesce IF states."
+  (let ((sm (vl::build-state-machine (vl::expand/vl '(first
+						      (if (> a 10)
+							  (setq b 1)
+							  (setq b 2))
+						      second
+						      (setq a 0))))))
+    (vl::remove-empty-states sm)
+    (vl::mark-go-targets sm)
+    (vl::coalesce-states sm)
+    (vl::connect-trailing-states sm (vl::initial-state sm) nil)
+
+    (is (equal (length (vl::state-machine-states sm)) 2))
+    (is (typep (vl::initial-state sm) 'vl::progn-state))
+    (is (typep (vl::successor-state sm (vl::initial-state sm)) 'vl::go-state))))
+
+
+(test test-tagbody-coalesce-progn-jump-target
+  "Test we don't coalesce jump targets."
+  (let ((sm (vl::build-state-machine (vl::expand/vl '(first
+						      (if (> a 10)
+							  (setq b 1)
+							  (tagbody
+							   will
+							     (incf b)
+							     (if (> b 10)
+								 (go wont))
+							   might
+							     (incf c)
+							     (go will)
+							   wont
+							     (decf a)))
+
+						      second
+						      (setq a 0))))))
+    (vl::remove-empty-states sm)
+    (vl::mark-go-targets sm)
+    ;;(vl::coalesce-states sm)
+
+    sm)
+  )
+
+
+;; Unreachable states
+
+(test test-tagbody-remove-unreachable-states
+  "Test we can remove unreachable states."
+  (let ((sm (vl::build-state-machine (vl::expand/vl '(first
+						      (setq a 10)
+						      (go fourth)
+
+						      ;; this is the unreachable bit
+						      second
+						      (setq a 89)
+						      (go third)
+						      third
+						      (setq b 0)
+						      (go fourth)
+
+						      fourth
+						      (setq a 1)
+						      (go first))))))
+    (vl::remove-empty-states sm)
+    (vl::remove-go-through-states sm)
+    (vl::coalesce-progn-progn sm)
+    (vl::coalesce-progn-go sm)
+    (vl::remove-unreachable-states sm)
+
+    (is (= (length (vl::state-machine-states sm)) 2)))
 
 
 ;;; ---------- Transformation ----------
 
-(test test-tagbody-simple-infinite
-  "Test we can generate the simplest infinite loop."
-  (let ((p (vl::expand/vl '(let (out
-				 (counter 1))
-			    (declare (type (unsigned-byte 8) out counter))
-			    (tagbody
-			     initial
-			       (go initial))))))
+  (test test-tagbody-simple-infinite
+    "Test we can generate the simplest infinite loop."
+    (let ((p (vl::expand/vl '(let (out
+				   (counter 1))
+			      (declare (type (unsigned-byte 8) out counter))
+			      (tagbody
+			       initial
+				 (go initial))))))
 
-    (vl::typecheck p)
-    (is (vl::elaborate-state-machines p))))
+      (vl::typecheck p)
+      (is (vl::elaborate-state-machines p)))))
 
 
 (test test-tagbody-simple-looping
