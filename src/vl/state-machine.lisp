@@ -746,13 +746,17 @@ initial state does not reach it."
       ;; remove all states that have not been visited
       (let ((unreachable (set-difference (state-machine-state-labels sm) visited)))
 	(dolist (l unreachable)
-	  ;; warn about unreachable states, but not about the
-	  ;; passivating state (which is correctly unreachable in
-	  ;; "forever" machines
-	  (unless (eql l 'passivating-state)
-	    (warn 'unreachable-state :label l :hint "Check the state machine's logic"))
-	  (log:debug "Removed unreachable state ~a" l)
-	  (delete-state sm (state-machine-state-labelled sm l)))))))
+	  ;; warn about unreachable states, but not about passivating
+	  ;; states (which are correctly unreachable in "forever"
+	  ;; machines
+	  (let ((s (state-machine-state-labelled sm l)))
+	    (unless (and (typep s 'go-state)
+			 (eql (jump-target-state-label s)
+			      (label s)))
+	      (warn 'unreachable-state :label l :hint "Check the state machine's logic"))
+
+	    (log:debug "Removed unreachable state ~a" l)
+	    (delete-state sm s)))))))
 
 
 ;; TODO: Allow non-removal of explicitly-named states, even if they're redundant,
