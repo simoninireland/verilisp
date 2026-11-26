@@ -310,6 +310,14 @@ An UNKNOWN-STATE error is signalled if a state isn't defined."
 	    (jumps-to-label-p state tl))))
 
 
+(defun singleton-jump-target-p (sm l)
+  "Test whether state labelled L in SM is a singleton target.
+
+Singleton targets are those that are only jumped to from one other state,
+which means they can be coalesced."
+  (= (length (jump-target-from-labels sm l)) 1))
+
+
 ;;; ---------- State machine construction ----------
 
 ;;; We elaborate TAGBODY-style state machines in CASE-style machines that
@@ -709,7 +717,7 @@ This can only happen is the PROGN is the only state that jumps to the GO."
 				      (and (typep s 'progn-state)
 					   (let ((ss (successor-state sm s)))
 					     (and (typep ss 'go-state)
-						  (= (length (jump-target-from-labels sm (label ss))) 1))))))))
+						  (singleton-jump-target-p sm (label ss)))))))))
 
       ;; coalesce the GO into the body of the PROGN
       (dolist (state progn-go-states)
