@@ -537,6 +537,21 @@ to be moved before the GO, or to be placed in a new state that then
 can be reached."))
 
 
+(define-condition unreachable-state (vl-warning)
+  ((label
+    :documentation "The state that is unreachable."
+    :initarg :label
+    :reader label))
+  (:report (lambda (c str)
+	     (format-condition-context (format nil "Unreachable state ~s"
+					       (label c))
+				       c str)))
+  (:documentation "Condition signalled when a state is unreachable.
+
+This indicates that there is no path by which a state in a state machine
+can ever be executed. The state is removed automatically from the machine."))
+
+
 (define-condition unrecognised-declaration (vl-warning)
   ((tag
     :documentation "The declared annotation tag."

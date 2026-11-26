@@ -210,6 +210,7 @@
    #:precision-mismatch
    #:bitfield-mismatch
    #:unreachable-code
+   #:unreachable-state
    #:unrecognised-declaration
    #:type-inferred
    #:resources-created
