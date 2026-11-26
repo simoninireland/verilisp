@@ -818,7 +818,7 @@ Return the name of the state variable and the body of the constructed machine."
 				      (ignorable ,@state-labels)))
 	       (clauses (mapcar (lambda (label state)
 				  `(,label
-				    ,@(body-with-continuation state)))
+				    ,@(body state)))
 				state-labels
 				states)))
 
@@ -934,17 +934,16 @@ corresponding state body."
       ;; SYNTHESISE-STATE-MACHINE, which adds the necessary frames,
       ;; types, and representations directly
 
-      (log:debug "State machine has ~a states as written"
-		 (length (extract-states newargs)))
-
+      ;; improve the state machine
       (let ((sm (build-state-machine newargs)))
-	(log:debug "State machine initially expands to ~a states"
-		   (length (state-machine-states sm)))
-	(improve-state-machine sm)
-	(log:debug "Improving the state machine leaves ~a states "
-		   (length (state-machine-states sm)))
+	(let ((originally (length (state-machine-states sm))))
+	  (improve-state-machine sm)
 
-	(connect-trailing-states sm (initial-state sm) nil)
+	  (let ((finally (length (state-machine-states sm))))
+	    (if (/= originally finally)
+		(log:debug "Improving the state machine removes ~a states (~a -> ~a)"
+			   (- originally finally) originally finally))))
+
 	(destructuring-bind (state-variable synth)
 	    (synthesise-state-machine sm)
 
