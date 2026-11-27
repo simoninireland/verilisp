@@ -354,9 +354,8 @@ Return the entry state created.")
 
 
 (defmethod parse-tagbody-forms-sexp ((fun (eql 'tagbody)) args forms sm current-state exit-state)
-  (let* ((trailing-state (or (if forms
-				 (parse-tagbody-forms forms
-						      sm nil exit-state))
+  (let* ((trailing-state (or (parse-tagbody-forms forms
+						  sm nil exit-state)
 			     exit-state))
 	 (body-state (parse-tagbody-forms args
 					  sm current-state trailing-state)))
@@ -365,9 +364,8 @@ Return the entry state created.")
 
 
 (defmethod parse-tagbody-forms-sexp ((fun (eql 'progn)) args forms sm current-state exit-state)
-  (let* ((trailing-state (or (if forms
-				 (parse-tagbody-forms forms
-						      sm nil exit-state))
+  (let* ((trailing-state (or (parse-tagbody-forms forms
+						  sm nil exit-state)
 			     exit-state))
 	 (body-state (parse-tagbody-forms args
 					  sm current-state trailing-state)))
@@ -390,18 +388,12 @@ Return the entry state created.")
 	   (else-state (if else-branch
 			   (parse-tagbody-forms else-branch
 						sm nil trailing-state)))
-	   (new-state (if else-state
-			    ;; two arms
-			    (make-instance 'if-state :in sm
-						     :condition condition
-						     :then-state-label (label then-state)
-						     :else-state-label (label else-state))
-
-			    ;; one arm
-			    (make-instance 'if-state :in sm
-						     :condition condition
-						     :then-state-label (label then-state)
-						     :else-state-label (label trailing-state)))))
+	   (new-state (make-instance 'if-state :in sm
+					       :condition condition
+					       :then-state-label (label then-state)
+					       :else-state-label (if else-state
+								     (label else-state)
+								     (label trailing-state)))))
 
       ;; link the current state (if there is one) to the new state
       (when current-state
@@ -543,6 +535,8 @@ Return the entry state created."
 	current-state)))
 
 
+;; TODO: Don't use PASSIVATING-STATE as a label once debugged
+
 (defun build-state-machine (forms)
   "Parse FORMS as the body of a TAGBODY, building a state machine.
 
@@ -565,7 +559,7 @@ macros like FOREVER, to keep the machine running."
     (let ((final-label (label final-state)))
       (setf (jump-target-state-label final-state) final-label))
 
-     ;; check for unlinked states
+    ;; check for unlinked states
     (if-let ((ss (filter (state-machine-states sm)
 			 (lambda (state)
 			   (let ((fs (following-state-labels state)))
@@ -724,6 +718,80 @@ This can only happen is the PROGN is the only state that jumps to the GO."
 	(coalesce-go state)))))
 
 
+(defun coalesce-if (sm)
+  "Coalesce the arms of an IF state if possible.
+
+The first (and possibly only) state in an arm can be coalesced if it is a
+singleton jump target. If both arms' initial states move to the same state, this
+can be made into the successor state.
+
+The IF state becomes a PROGN state containing the appropriate IF form."
+  (flet ((if-to-progn (state)
+	   (declare (optimize debug))
+
+	   (let* ((tl (then-state-label state))
+		  (ts (state-machine-state-labelled sm tl))
+		  tt
+		  (el (else-state-label state))
+		  (es (state-machine-state-labelled sm el))
+		  et)
+
+	     ;; expand conditional arms
+	     ;; (This relies on the label of the arm state not changing)
+	     (when (typep ts 'if-state)
+	       (setq ts (coalesce-if ts)))
+	     (when (typep es 'if-state)
+	       (setq es (coalesce-if es)))
+
+	     ;; check for expansion
+	     (setq tt (and (singleton-jump-target-p sm tl)
+			   (typep ts 'progn-state)))
+	     (setq et (and (singleton-jump-target-p sm el)
+			   (typep es 'progn-state)))
+
+	     ;; construct the body code
+	     (let* ((tform (if tt
+			       (body ts)
+			       `((go ,tl))))
+		    (eform (if et
+			       (body es)
+			       `((go ,el))))
+		    (cform `((if ,(if-condition state)
+				  ,(with-implicit-progn
+				     tform)
+				  ,@(if eform
+					(list (with-implicit-progn
+						eform))))))
+
+		    ;; do not create new state :in sm as it will
+		    ;; be added by UPDATE-STATE below
+		    (new-state (make-instance 'progn-state
+					      :label (label state)
+					      :body cform)))
+
+	       ;; delete any now-unneeded arm states
+	       (when tt
+		 (delete-state sm ts))
+	       (when et
+		 (delete-state sm es))
+
+	       ;; change the IF to a PROGN
+	       (update-state sm new-state)
+
+	       ;; return the new state
+	       new-state))))
+
+    (let ((if-states (filter (state-machine-states sm)
+			     (lambda (state)
+			       (typep state 'if-state)))))
+
+      ;; coalesce all the IF states, accounting for the fact that
+      ;; some may be pre-coalesced
+      (dolist (state if-states)
+	(if (typep state 'if-state)
+	    (if-to-progn state))))))
+
+
 (defun remove-unreachable-states (sm)
   "Remove states of machine SM that are unreachable.
 
@@ -790,6 +858,7 @@ timing behaviour."
   ;; coalesce states
   (coalesce-progn-progn sm)
   (coalesce-progn-go sm)
+  (coalesce-if sm)
 
   ;; remove any unreachable states
   (remove-unreachable-states sm)
