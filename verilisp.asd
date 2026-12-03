@@ -30,7 +30,8 @@
 	       "cl-ppcre"
 	       "closer-mop"
 	       "slot-extra-options"
-	       "read-number")
+	       "read-number"
+	       "log4cl")
   :pathname "src/"
   :serial t
   :components (;; utilities
