@@ -113,6 +113,7 @@ corresponding module body to be synthesised."
 
   (in-global-environment
     (let ((env (filter-environment (lambda (n env)
+				     (declare (ignore env))
 				     (and (module-declared-p n)
 					  (not (null (get-initial-value n :default nil)))))
 				   (current-frame))))

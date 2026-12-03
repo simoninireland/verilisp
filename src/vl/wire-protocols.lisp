@@ -99,9 +99,9 @@ The bits are sent little-endian (lowest-order bit first) unless
 BIGENDIAN is non-nil."
   (with-gensyms (bit)
     `(dotimes (,bit ,n)
-     ` (setf ,wire (bref ,v ,(if bigendian
+       (setf ,wire (bref ,v ,(if bigendian
 				 `(- (1- ,n) ,bit)
-				 `,bit))))))
+				 bit))))))
 
 
 (defmacro/vl receive-as-bitstream (n v wire &optional bigendian)
@@ -116,5 +116,5 @@ BIGENDIAN is non-nil."
        (dotimes (,bit ,n)
 	 (setf (bref ,v ,(if bigendian
 			     `(- (1- ,n) ,bit)
-			     `,bit))
+			     bit))
 	       ,wire)))))
