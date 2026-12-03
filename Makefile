@@ -47,7 +47,7 @@ CONTAINERS = \
 
 # Base commands
 LISP = sbcl
-LISPOPTS = --core ~/sbcl-dev.core
+LISPOPTS = #--core ~/sbcl-dev.core
 PYTHON = python3
 PIP = pip
 VIRTUALENV = $(PYTHON) -m venv
