@@ -96,14 +96,28 @@ run without interfering with other basic blocks."
     :documentation "The label of the state this state will fall-through to."
     :initarg :successor-state-label
     :initform nil
-    :accessor successor-state-label))
+    :accessor successor-state-label)
+   (embedded-jump-target-state-labels
+    :documentation "A list of jump targets from this state.
+
+These capture and maintain the connectivity of the state machine when
+states are coalesced. Otherwise there's a danger that states can be
+coalesced when they're actually needed.
+
+Because the jumps are embedded they can't be manipulated by (for example)
+calls to REPLACE-JUMP-TARGET."
+    :initform nil
+    :accessor embedded-jump-target-state-labels))
   (:documentation "A basic block, executed like a PROGN."))
 
 
 (defmethod body ((state progn-state))
-  `(,@(progn-body state)
-    ,@(if-let ((ssl (successor-state-label state)))
-	(list `(go ,ssl)))))
+  `(,@(if-let ((ssl (successor-state-label state)))
+	(list `(go ,ssl)))
+
+    ;; insert the body after the change of state variable,
+    ;; in case we want to return it
+    ,@(progn-body state)))
 
 
 (defun empty-state-p (state)
@@ -117,11 +131,14 @@ run without interfering with other basic blocks."
 
 
 (defmethod following-state-labels ((state progn-state))
+  ;; include both the explicit successor and the implicit jumps
   (if-let ((ss (successor-state-label state)))
-    (list ss)))
+    (append (embedded-jump-target-state-labels state) (list ss))
+    (embedded-jump-target-state-labels state)))
 
 
 (defmethod replace-jump-target ((state progn-state) old-label new-label)
+  ;; don't affect embedded jumps
   (when (eql (successor-state-label state) old-label)
     (setf (successor-state-label state) new-label)))
 
@@ -222,6 +239,16 @@ Each clause is a list consisting of a value and a state label."
     (setf (jump-target-state-label state) new-label)))
 
 
+;; TODO: This shuld perhaps be more general
+
+(defun passivating-state-p (state)
+  "Test whether STATE is passivating.
+
+A machine that enters a passivating state remains there."
+  (and (typep state 'go-state)
+       (eql (jump-target-state-label state) (label state))))
+
+
 ;;; ---------- State machine representation ----------
 
 (defclass state-machine ()
@@ -251,7 +278,13 @@ MARK-AS-INITIAL-STATE."
 (defun delete-state (sm state)
   "Delete STATE from machine SM.
 
-This is only safe if there are no references to STATE elsewhere in SM."
+This is only safe if there are no references to STATE elsewhere in SM,
+excluding self-loops for passivating states"
+  (when (and (not (null (jump-target-from-labels sm (label state))))
+	     (not (and (singleton-jump-target-p sm (label state))
+		       (passivating-state-p state))))
+    (error 'compiler-error :hint (format nil "Tried to delete a state ~a that is still a jump target" (label state))))
+
   (setf (states-alist sm)
 	(remove-if (lambda (a)
 		     (eql (cadr a) state))
@@ -314,8 +347,15 @@ An UNKNOWN-STATE error is signalled if a state isn't defined."
   "Test whether state labelled L in SM is a singleton target.
 
 Singleton targets are those that are only jumped to from one other state,
-which means they can be coalesced."
-  (= (length (jump-target-from-labels sm l)) 1))
+which means they can be coalesced. We count being an initial state as a jump
+in this context."
+  (let ((jls (jump-target-from-labels sm l)))
+    (if (eql (label (initial-state sm)) l)
+	;; initial state, must be no other jumps
+	(null jls)
+
+	;; not initial, must be exactly one jump
+	(= (length jls) 1))))
 
 
 ;;; ---------- State machine construction ----------
@@ -590,7 +630,6 @@ BUILD-STATE-MACHINE and then remove them."
 
 	(let ((sl (label state))
 	      (ssl (successor-state-label state)))
-
 	  ;; replace all states that target us with our successor
 	  ;; (which we must have)
 	  (dolist (s (jump-target-from-labels sm sl))
@@ -609,48 +648,35 @@ BUILD-STATE-MACHINE and then remove them."
 
 
 (defun remove-go-through-states (sm)
-  "Remove any jump targets that are to GO states.
+  "Remove GO states.
 
-If a GO state is a jump target, we can replace the state with a jump directly
-to that jump target's target."
-  (flet ((remove-go-state (go-state)
-	   (let* ((through-state (state-machine-state-labelled sm
-							       (jump-target-state-label go-state)))
-		  (through-state-label (label through-state))
-		  (go-state-label (label go-state)))
-
-	     ;; change any states that jump to the go state to jump to the through state
+These can always be replaced by rewriting the jump to the state
+with the state's target."
+  (flet ((jump-through-go (state)
+	   ;; rewrite all jumps to the GO state
+	   (let ((go-state-label (label state))
+		 (target-state-label (jump-target-state-label state)))
 	     (dolist (s (jump-target-from-labels sm go-state-label))
-	       (log:debug "Replacing jump to jump-through state ~a from state ~a with jump to state ~a"
-			  go-state-label (label s) through-state-label)
-	       (replace-jump-target s go-state-label through-state-label))
+	       (log:debug "Replacing jump to jump state ~a from state ~a with direct jump to state ~a"
+			  go-state-label (label s) target-state-label)
+	       (replace-jump-target s go-state-label target-state-label))
 
-	     ;; rewrite the initial state if that's the one that's been removed
+	     ;; rewrite the initial state if its been rewritten
 	     (when (eql (initial-state-label sm) go-state-label)
-	       (log:debug "Initial state is now state ~a" through-state-label)
-	       (setf (initial-state-label sm) through-state-label))
+	       (log:debug "Initial state is now state ~a" target-state-label)
+	       (setf (initial-state-label sm) target-state-label))
 
-	     ;; delete the go state
+	     ;; delete the redundant state
 	     (log:debug "Removed jump-through state ~a" go-state-label)
-	     (delete-state sm go-state))))
+	     (delete-state sm state))))
 
-    (let ((go-states-to-go-states (filter (state-machine-states sm)
-					  (lambda (s)
-					    (if (typep s 'go-state)
-						(let ((ss (state-machine-state-labelled sm
-											(jump-target-state-label s))))
-						  (and (typep ss 'go-state)
-						       (not (eql (label ss) (jump-target-state-label ss))))))))))
-
-      ;; remove each go state, replacing it with its successor
-      (dolist (go-state go-states-to-go-states)
-	(remove-go-state go-state))
-
-      ;; if the initial state is now a GO, it is also a through state
-      ;; that can be removed
-      (let ((in-state (initial-state sm)))
-	(when (typep in-state 'go-state)
-	  (remove-go-state in-state))))))
+    ;; remove all GO states that aren't passivating
+    (let ((go-states (filter (state-machine-states sm)
+			     (lambda (s)
+			       (and (typep s 'go-state)
+				    (not (passivating-state-p s)))))))
+      (dolist (state go-states)
+	(jump-through-go state)))))
 
 
 (defun coalesce-progn-progn (sm)
@@ -658,64 +684,38 @@ to that jump target's target."
   (flet ((coalesce-progn (state)
 	   (let* ((ss (successor-state sm state))
 		  (sl (label state))
-		  (ssl (label ss)))
+		    (ssl (label ss)))
 
-	     ;; add the body of the successor to the state's body
-	     (log:debug "Appended body of state ~a to state ~a" ssl sl)
-	     (mapc (curry #'append-to-body state) (progn-body ss))
+	       ;; add the body of the successor to the state's body
+	       (log:debug "Appended body of state ~a to state ~a" ssl sl)
+	       (mapc (curry #'append-to-body state) (progn-body ss))
 
-	     ;; change the successor to the successor's successor
-	     (log:debug "Changed successor of state ~a to state ~a" sl (successor-state-label ss))
-	     (setf (successor-state-label state)
-		   (successor-state-label ss))
+	       ;; change the successor to the successor's successor
+	       (log:debug "Changed successor of state ~a to state ~a" sl (successor-state-label ss))
+	       (setf (successor-state-label state)
+		     (successor-state-label ss))
 
-	     ;; change any jumps to the successor to jump to the state
-	     (dolist (s (jump-target-from-labels sm ssl))
-	       (log:debug "Replacing jump to coalesced state ~a from state ~a with jump to state ~a"
-			  ssl (label s) sl)
-	       (replace-jump-target s ssl sl))
-
-
-	     ;; delete the coalesced state
-	     (log:debug "Removed coalesced state ~a" ssl)
-	     (delete-state sm ss))))
-
-    (let ((progn-progn-states (filter (state-machine-states sm)
-				      (lambda (s)
-					(and (typep s 'progn-state)
-					     (let ((ss (successor-state sm s)))
-					       (typep ss 'progn-state)))))))
-
-      ;; colasce the bodies of the PROGNs
-      (dolist (state progn-progn-states)
-	(coalesce-progn state)))))
+	       ;; change any jumps to the successor to jump to the state
+	       (dolist (s (jump-target-from-labels sm ssl))
+		 (log:debug "Replacing jump to coalesced state ~a from state ~a with jump to state ~a"
+			    ssl (label s) sl)
+		 (replace-jump-target s ssl sl))
 
 
-(defun coalesce-progn-go (sm)
-  "Coalesce a GO that is the successor of a PROGN.
+	       ;; delete the coalesced state
+	       (log:debug "Removed coalesced state ~a" ssl)
+	       (delete-state sm ss))))
 
-This can only happen is the PROGN is the only state that jumps to the GO."
-  (flet ((coalesce-go (state)
-	   (let ((go-state (successor-state sm state)))
-	     ;; set the successor of the PROG to be the GO target
-	     (log:debug "Set successor of state ~a to be ~a" (label state) (jump-target-state-label go-state))
-	     (setf (successor-state-label state)
-		   (jump-target-state-label go-state))
+      (let ((progn-progn-states (filter (state-machine-states sm)
+					(lambda (s)
+					  (and (typep s 'progn-state)
+					       (let ((ss (successor-state sm s)))
+						 (and (typep ss 'progn-state)
+						      (singleton-jump-target-p sm (label ss)))))))))
 
-	     ;; delete the go state
-	     (log:debug "Removed coalesced go state ~a" (label go-state))
-	     (delete-state sm go-state))))
-
-    (let ((progn-go-states (filter (state-machine-states sm)
-				    (lambda (s)
-				      (and (typep s 'progn-state)
-					   (let ((ss (successor-state sm s)))
-					     (and (typep ss 'go-state)
-						  (singleton-jump-target-p sm (label ss)))))))))
-
-      ;; coalesce the GO into the body of the PROGN
-      (dolist (state progn-go-states)
-	(coalesce-go state)))))
+	;; colasce the bodies of the PROGNs
+	(dolist (state progn-progn-states)
+	  (coalesce-progn state)))))
 
 
 (defun coalesce-if (sm)
@@ -726,42 +726,121 @@ singleton jump target. If both arms' initial states move to the same state, this
 can be made into the successor state.
 
 The IF state becomes a PROGN state containing the appropriate IF form."
-  (flet ((if-to-progn (state)
-	   (declare (optimize debug))
+  (labels ((if-to-progn (state)
+	     (declare (optimize debug))
 
-	   (let* ((tl (then-state-label state))
-		  (ts (state-machine-state-labelled sm tl))
-		  tt
-		  (el (else-state-label state))
-		  (es (state-machine-state-labelled sm el))
-		  et)
+	     (let* ((tl (then-state-label state))
+		    (ts (state-machine-state-labelled sm tl))
+		    tt
+		    (el (else-state-label state))
+		    (es (state-machine-state-labelled sm el))
+		    et)
 
-	     ;; expand conditional arms
-	     ;; (This relies on the label of the arm state not changing)
-	     (when (typep ts 'if-state)
-	       (setq ts (coalesce-if ts)))
-	     (when (typep es 'if-state)
-	       (setq es (coalesce-if es)))
+	       ;; expand conditional arms
+	       ;; (This relies on the label of the arm state not changing)
+	       (when (and (typep ts 'if-state)
+			  (singleton-jump-target-p sm tl))
+		 (setq ts (if-to-progn ts)))
+	       (when (and (typep es 'if-state)
+			  (singleton-jump-target-p sm el))
+		 (setq es (if-to-progn es)))
 
-	     ;; check for expansion
-	     (setq tt (and (singleton-jump-target-p sm tl)
-			   (typep ts 'progn-state)))
-	     (setq et (and (singleton-jump-target-p sm el)
-			   (typep es 'progn-state)))
+	       ;; check for possible coalescence
+	       (setq tt (and (singleton-jump-target-p sm tl)
+			     (typep ts 'progn-state)))
+	       (setq et (and (singleton-jump-target-p sm el)
+			     (typep es 'progn-state)))
+	       (log:debug "Then arm state ~a of condition ~a (state ~a) ~a be coalesced"
+			  tl (if-condition state) (label state) (if tt "can" "cannot"))
+	       (log:debug "Else arm state ~a of condition ~a (state ~a) ~a be coalesced"
+			  el (if-condition state) (label state) (if et "can" "cannot"))
 
-	     ;; construct the body code
-	     (let* ((tform (if tt
-			       (body ts)
-			       `((go ,tl))))
-		    (eform (if et
-			       (body es)
-			       `((go ,el))))
-		    (cform `((if ,(if-condition state)
-				  ,(with-implicit-progn
-				     tform)
-				  ,@(if eform
-					(list (with-implicit-progn
-						eform))))))
+	       ;; construct the body code
+	       (let* ((tform (if tt
+				 (body ts)
+				 `((go ,tl))))
+		      (eform (if et
+				 (body es)
+				 `((go ,el))))
+		      (cform `((if ,(if-condition state)
+				   ,(with-implicit-progn
+				      tform)
+				   ,(with-implicit-progn
+				      eform))))
+
+		      ;; do not create new state :in sm as it will
+		      ;; be added by UPDATE-STATE below
+		      (new-state (make-instance 'progn-state
+						:label (label state)
+						:body cform)))
+
+		 ;; change the IF to a PROGN
+		 (update-state sm new-state)
+
+		 ;; delete any now-unneeded arm states, and mark any retained as embedded jump targets
+		 (if tt
+		     (progn
+		       (log:debug "Removed coalesced then arm state ~a" tl)
+		       (delete-state sm ts))
+		     (appendf (embedded-jump-target-state-labels new-state) (list tl)))
+		 (if et
+		     (progn
+		       (log:debug "Removed coalesced then arm state ~a" el)
+		       (delete-state sm es))
+		     (appendf (embedded-jump-target-state-labels new-state) (list el)))
+
+		 ;; return the new state
+		 new-state))))
+
+    (let ((if-states (filter (state-machine-states sm)
+			     (lambda (state)
+			       (and (typep state 'if-state)
+				    (singleton-jump-target-p sm (label state)))))))
+
+      ;; coalesce all the IF states, accounting for the fact that
+      ;; some may be pre-coalesced if they're diretly nested in other
+      ;; IF states
+      (dolist (state if-states)
+	(if (typep state 'if-state)
+	    (if-to-progn state))))))
+
+
+(defun coalesce-case (sm)
+  "Coalesce the clauses of a CASE state where possible.
+
+The CASE state becomes a PROGN state containing the aporpriate CASE form."
+  (labels ((case-to-progn (state)
+	     (declare (optimize debug))
+
+	     ;; expand conditional arms to triple (val ns expanded-p)
+	     (let* ((expanded-arms-alist (mapcar (lambda (a)
+						   (destructuring-bind (val l)
+						       a
+						     (let* ((s (state-machine-state-labelled sm l))
+							    (ns (if (and (typep s 'case-state)
+									 (singleton-jump-target-p sm l))
+								    (case-to-progn s)
+								    s))
+							    (nt (and (singleton-jump-target-p sm (label ns))
+								     (typep ns 'progn-state))))
+						       (log:debug "Arm in state ~a for value ~a (state ~a) ~a be coalesced"
+								  (label s) val (label state)
+								  (if nt "can" "cannot"))
+
+						       (list val ns nt))))
+						(clauses state)))
+
+		    ;; constructed code
+		    (coalesced-arms (mapcar (lambda (a)
+					      (destructuring-bind (val ns expanded-p)
+						  a
+						`(,val
+						  ,@(if expanded-p
+							(body ns)
+							`((go ,(label ns)))))))
+					    expanded-arms-alist))
+		    (cform `((case ,(case-condition state)
+			       ,@coalesced-arms)))
 
 		    ;; do not create new state :in sm as it will
 		    ;; be added by UPDATE-STATE below
@@ -769,27 +848,36 @@ The IF state becomes a PROGN state containing the appropriate IF form."
 					      :label (label state)
 					      :body cform)))
 
-	       ;; delete any now-unneeded arm states
-	       (when tt
-		 (delete-state sm ts))
-	       (when et
-		 (delete-state sm es))
 
-	       ;; change the IF to a PROGN
+	       ;; change the CASE to a PROGN
 	       (update-state sm new-state)
 
+	       ;; delete any now-unneeded arm states, and mark any retained as embedded jump targets
+	       (dolist (arm expanded-arms-alist)
+		 (destructuring-bind (val ns expand-p)
+		     arm
+		   (declare (ignore val))
+
+		   (if expand-p
+		       (progn
+			 (log:debug "Removed coalesced CASE arm state ~a" (label ns))
+			 (delete-state sm ns))
+		       (appendf (embedded-jump-target-state-labels new-state) (list (label ns))))))
+
 	       ;; return the new state
-	       new-state))))
+	       new-state)))
 
-    (let ((if-states (filter (state-machine-states sm)
-			     (lambda (state)
-			       (typep state 'if-state)))))
+     (let ((case-states (filter (state-machine-states sm)
+				(lambda (state)
+				  (and (typep state 'case-state)
+				       (singleton-jump-target-p sm (label state)))))))
 
-      ;; coalesce all the IF states, accounting for the fact that
-      ;; some may be pre-coalesced
-      (dolist (state if-states)
-	(if (typep state 'if-state)
-	    (if-to-progn state))))))
+      ;; coalesce all the CASE states, accounting for the fact that
+      ;; some may be pre-coalesced if they're diretly nested in other
+      ;; IF states
+      (dolist (state case-states)
+	(if (typep state 'case-state)
+	    (case-to-progn state))))))
 
 
 (defun remove-unreachable-states (sm)
@@ -857,8 +945,8 @@ timing behaviour."
 
   ;; coalesce states
   (coalesce-progn-progn sm)
-  (coalesce-progn-go sm)
   (coalesce-if sm)
+  (coalesce-case sm)
 
   ;; remove any unreachable states
   (remove-unreachable-states sm)
@@ -1073,10 +1161,12 @@ corresponding state body."
 
 
 (defpassmethod compute-dependencies (go label)
+  (declare (ignore label))
   nil)
 
 
 (defpassmethod read-variables (go label)
+  (declare (ignore label))
   '())
 
 
