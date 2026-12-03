@@ -109,7 +109,7 @@
 
 
 (defpassmethod written-variables-setf (bref place start &key end width)
-  (list place))
+  (written-variables-setf place))
 
 
 (defpassmethod compute-type-setf (bref place start &key end width)
