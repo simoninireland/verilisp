@@ -216,7 +216,10 @@
 		(setq take-branch-p 0))))
 
 	  ;; memory operations
-	  (let* ((byte-access-p      (= (bref funct3 1 :width 2) 0))
+	  (let* ((load-store-addr (+ rs1 (if store-p
+					     Simm
+					     Iimm)))
+		 (byte-access-p      (= (bref funct3 1 :width 2) 0))
 		 (half-word-access-p (= (bref funct3 1 :width 2) 1))
 
 		 (load-half-word     (if (bref load-store-addr 1)
@@ -255,11 +258,7 @@
 					      #2r0011))
 
 					 (t
-					  #2r1111)))
-
-		 (load-store-addr (+ rs1 (if store-p
-					     Simm
-					     Iimm))))
+					  #2r1111))))
 	    (declare (type (unsigned-byte 32) load-store-addr))
 
 	    ;; store assignments
