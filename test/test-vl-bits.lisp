@@ -180,6 +180,17 @@
 		     '(c))))))
 
 
+(test test-bit-written-bref-of-aref
+  "Test we can extract written variables from a BREF of an AREF"
+  (with-new-frame
+    (vl::declare-variable 'a '((type (array (unsigned-byte 8) (10)))
+			       (make-array '(10) :element-type (unsigned-byte 8))))
+    (vl::declare-variable 'b '((type (unsigned-byte 8))
+			       (initial-value 0)))
+
+    (is (set-equal (vl::written-variables-setf '(bref (aref a 1) 1)) '(a)))))
+
+
 ;;; ---------- Lispification----------
 
 (test test-bit-lispify
