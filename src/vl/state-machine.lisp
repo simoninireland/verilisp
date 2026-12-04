@@ -603,7 +603,7 @@ macros like FOREVER, to keep the machine running."
 
   (let* ((sm (make-instance 'state-machine))
 	 (initial-state (make-instance 'progn-state :in sm :initial-state t))
-	 (final-state (make-instance 'go-state :in sm :label 'passivating-state)))
+	 (final-state (make-instance 'go-state :in sm :label (gensym "passivating-state"))))
 
     ;; parse with a final passivating state
     (parse-tagbody-forms forms sm initial-state final-state)
