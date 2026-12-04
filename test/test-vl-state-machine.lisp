@@ -309,7 +309,7 @@
 ;; Coalescing states
 
 (test test-tagbody-coalesce-progn-progn
-  "Test we can coalesce successive PROGN states."
+  "Test we can't coalesce successive PROGN states with explicit labels."
   (let ((sm (vl::build-state-machine (vl::expand/vl '(first
 						      (setq a 10)
 						      second
@@ -317,7 +317,7 @@
     (vl::remove-empty-states sm)
     (vl::coalesce-progn-progn sm)
 
-    (is (= (length (vl::state-machine-states sm)) 2))
+    (is (= (length (vl::state-machine-states sm)) 3))
     (is (typep (vl::initial-state sm) 'vl::progn-state))))
 
 
@@ -410,8 +410,8 @@
 
     (is (equal (length (vl::state-machine-states sm)) 5))
     (is (typep (vl::initial-state sm) 'vl::progn-state))
-    (is (not (null (filter (vl::jsstate-machine-states sm)
-			   (rcurry #'typep 'vl::if-state)))))))
+    (is (null (filter (vl::state-machine-states sm)
+		      (rcurry #'typep 'vl::if-state))))))
 
 
 (test test-tagbody-coalesce-if-shared-arm
@@ -434,11 +434,12 @@
     (vl::remove-go-through-states sm)
     (vl::coalesce-progn-progn sm)
     (vl::coalesce-if sm)
+    (vl::remove-unreachable-states sm)
 
-    (is (equal (length (vl::state-machine-states sm)) 5))
-    (is (typep (vl::initial-state sm) 'vl::if-state))
-    (is (not (null (filter (vl::state-machine-states sm)
-			   (rcurry #'typep 'vl::if-state)))))))
+    (is (equal (length (vl::state-machine-states sm)) 2))
+    (is (typep (vl::initial-state sm) 'vl::progn-state))
+    (is (null (filter (vl::state-machine-states sm)
+		      (rcurry #'typep 'vl::if-state))))))
 
 
 (test test-tagbody-coalesce-case
@@ -466,9 +467,7 @@
     (is (null (filter (vl::state-machine-states sm)
 		      (rcurry #'typep 'vl::case-state))))
     (is (not (null (filter (vl::state-machine-states sm)
-			   (rcurry #'typep 'vl::if-state)))))
-    )
-  )
+			   (rcurry #'typep 'vl::if-state)))))))
 
 
 ;; Unreachable states
@@ -937,4 +936,34 @@ block (i.e., a single state) that keeps running."
     (let ((sm (vl::build-state-machine (cdr p))))
       (vl::improve-state-machine sm)
 
-      (is (= (length (vl::state-machine-states sm)) 9)))))
+      (is (= (length (vl::state-machine-states sm)) 8)))))
+
+
+(test test-tagbody-lots-of-nesting
+  "Test we can avoid synthesising too many states when there are lots of nested IFs."
+  (let ((p (vl::expand/vl '(tagbody
+			    (forever
+			     (if (asserted-p rd/wr)
+				 ;; writing
+				 (with-bitfields ((b3 8) (b2 8) (b1 8) (b0 8))
+				   (aref mem word-addr)
+
+				   (with-bitfields ((d3 8) (d2 8) (d1 8) (d0 8))
+				     write-data
+
+				     (when (asserted-p (bref write-mask 0))
+				       (setf b0 d0))
+				     (when (asserted-p (bref write-mask 1))
+				       (setf b1 d1))
+				     (when (asserted-p (bref write-mask 2))
+				       (setf b2 d2))
+				     (when (asserted-p (bref write-mask 3))
+				       (setf b3 d3))))
+
+				 ;; reading
+				 (setf read-data (aref mem word-addr))))))))
+
+    (let ((sm (vl::build-state-machine (cdr p))))
+      (vl::improve-state-machine sm)
+
+      (is (= (length (vl::state-machine-states sm)) 1)))))

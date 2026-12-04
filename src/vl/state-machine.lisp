@@ -249,6 +249,15 @@ A machine that enters a passivating state remains there."
        (eql (jump-target-state-label state) (label state))))
 
 
+(defun reentrant-state-p (state)
+  "Test whether STATE is reentrant.
+
+A machine may remain in a reentrant state in the next cycle, but might not.
+
+A passivating state is a reentrant state that always remains."
+  (member (label state) (following-state-labels state)))
+
+
 ;;; ---------- State machine representation ----------
 
 (defclass state-machine ()
@@ -275,12 +284,16 @@ MARK-AS-INITIAL-STATE."
     (mark-as-initial-state sm state)))
 
 
-(defun delete-state (sm state)
+(defun delete-state (sm state &optional force)
   "Delete STATE from machine SM.
 
 This is only safe if there are no references to STATE elsewhere in SM,
-excluding self-loops for passivating states"
-  (when (and (not (null (jump-target-from-labels sm (label state))))
+excluding self-loops for passivating states. Unsafe actions will result
+in a compiler error unless FORCE is non-nil, which is only used when
+deleting unreachable states (where the jumps come from inside the
+unreachable component)."
+  (when (and (not force)
+	     (not (null (jump-target-from-labels sm (label state))))
 	     (not (and (singleton-jump-target-p sm (label state))
 		       (passivating-state-p state))))
     (error 'compiler-error :hint (format nil "Tried to delete a state ~a that is still a jump target" (label state))))
@@ -733,6 +746,8 @@ singleton jump target. If both arms' initial states move to the same state, this
 can be made into the successor state.
 
 The IF state becomes a PROGN state containing the appropriate IF form."
+  (declare (optimize debug))
+
   (labels ((if-to-progn (state)
 	     (declare (optimize debug))
 
@@ -755,9 +770,11 @@ The IF state becomes a PROGN state containing the appropriate IF form."
 
 	       ;; check for possible coalescence
 	       (setq tt (and (singleton-jump-target-p sm tl)
-			     (typep ts 'progn-state)))
+			     (typep ts 'progn-state)
+			     (not (reentrant-state-p ts))))
 	       (setq et (and (singleton-jump-target-p sm el)
-			     (typep es 'progn-state)))
+			     (typep es 'progn-state)
+			     (not (reentrant-state-p es))))
 	       (log:debug "Then arm state ~a of condition ~a (state ~a) ~a be coalesced"
 			  tl (if-condition state) (label state) (if tt "can" "cannot"))
 	       (log:debug "Else arm state ~a of condition ~a (state ~a) ~a be coalesced"
@@ -785,33 +802,32 @@ The IF state becomes a PROGN state containing the appropriate IF form."
 		 ;; change the IF to a PROGN
 		 (update-state sm new-state)
 
-		 ;; add any embedded jumps from the coalesced arms to the coalesced state
-		 (when tt
-		   (appendf (embedded-jump-target-state-labels new-state)
-			    (embedded-jump-target-state-labels ts)))
-		 (when et
-		   (appendf (embedded-jump-target-state-labels new-state)
-			    (embedded-jump-target-state-labels es)))
-
-		 ;; delete any now-unneeded arm states, and mark any retained as embedded jump targets
+		 ;; delete any now-unneeded arm states, and mark any embedded jump targets
 		 (if tt
 		     (progn
+		       (unionf (embedded-jump-target-state-labels new-state)
+			       (following-state-labels ts))
 		       (log:debug "Removed coalesced then arm state ~a" tl)
 		       (delete-state sm ts))
-		     (appendf (embedded-jump-target-state-labels new-state) (list tl)))
+
+		     ;; retain the then arm as an embedded jump target
+		     (unionf (embedded-jump-target-state-labels new-state) (list tl)))
 		 (if et
 		     (progn
-		       (log:debug "Removed coalesced then arm state ~a" el)
+		       (unionf (embedded-jump-target-state-labels new-state)
+			       (following-state-labels es))
+		       (log:debug "Removed coalesced else arm state ~a" el)
 		       (delete-state sm es))
-		     (appendf (embedded-jump-target-state-labels new-state) (list el)))
+
+		     ;; retain the else arm as an embedded jump target
+		     (unionf (embedded-jump-target-state-labels new-state) (list el)))
 
 		 ;; return the new state
 		 new-state))))
 
     (let ((if-states (filter (state-machine-states sm)
 			     (lambda (state)
-			       (and (typep state 'if-state)
-				    (singleton-jump-target-p sm (label state)))))))
+			       (typep state 'if-state)))))
 
       ;; coalesce all the IF states, accounting for the fact that
       ;; some may be pre-coalesced if they're directly nested in other
@@ -868,17 +884,7 @@ The CASE state becomes a PROGN state containing the aporpriate CASE form."
 	       ;; change the CASE to a PROGN
 	       (update-state sm new-state)
 
-	       ;; add any embedded jumps from the coalesced arms to the new state
-	       (mapc (lambda (a)
-		       (destructuring-bind (val ns expanded-p)
-			   a
-			 (declare (ignore val))
-			 (if expanded-p
-			     (appendf (embedded-jump-target-state-labels new-state)
-				      (embedded-jump-target-state-labels ns)))))
-		     expanded-arms-alist)
-
-	       ;; delete any now-unneeded arm states, and mark any retained as embedded jump targets
+	       ;; delete any now-unneeded arm states, and mark any embedded jump targets
 	       (dolist (arm expanded-arms-alist)
 		 (destructuring-bind (val ns expand-p)
 		     arm
@@ -886,8 +892,12 @@ The CASE state becomes a PROGN state containing the aporpriate CASE form."
 
 		   (if expand-p
 		       (progn
+			 (unionf (embedded-jump-target-state-labels new-state)
+				 (following-state-labels ns))
 			 (log:debug "Removed coalesced CASE arm state ~a" (label ns))
 			 (delete-state sm ns))
+
+		       ;; retain the arm as an embedded jump target
 		       (appendf (embedded-jump-target-state-labels new-state) (list (label ns))))))
 
 	       ;; return the new state
@@ -895,8 +905,7 @@ The CASE state becomes a PROGN state containing the aporpriate CASE form."
 
      (let ((case-states (filter (state-machine-states sm)
 				(lambda (state)
-				  (and (typep state 'case-state)
-				       (singleton-jump-target-p sm (label state)))))))
+				  (typep state 'case-state)))))
 
       ;; coalesce all the CASE states, accounting for the fact that
       ;; some may be pre-coalesced if they're directly nested in other
@@ -940,17 +949,18 @@ initial state does not reach it."
       ;; remove all states that have not been visited
       (let ((unreachable (set-difference (state-machine-state-labels sm) visited)))
 	(dolist (l unreachable)
-	  ;; warn about unreachable states, but not about passivating
-	  ;; states (which are correctly unreachable in "forever"
-	  ;; machines
 	  (let ((s (state-machine-state-labelled sm l)))
+
+	    ;; warn about unreachable states, but not about passivating
+	    ;; states (which are correctly unreachable in "forever"
+	    ;; machines
 	    (unless (and (typep s 'go-state)
 			 (eql (jump-target-state-label s)
 			      (label s)))
 	      (warn 'unreachable-state :label l :hint "Check the state machine's logic"))
 
 	    (log:debug "Removed unreachable state ~a" l)
-	    (delete-state sm s)))))))
+	    (delete-state sm s t)))))))
 
 
 ;; TODO: Allow non-removal of explicitly-named states, even if they're redundant,
