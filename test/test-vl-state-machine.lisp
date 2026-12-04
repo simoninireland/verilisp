@@ -333,12 +333,12 @@
 						      (setq c 78)
 						      (go second))))))
     (vl::remove-empty-states sm)
-    (vl::coalesce-progn-go sm)
+    (vl::remove-go-through-states sm)
 
     (is (= (length (vl::state-machine-states sm)) 4))))
 
 
-(test test-tagbody-coalesce-progn-if
+(test test-tagbody-coalesce-if
   "Test we can coalesce IF states."
   (let ((sm (vl::build-state-machine (vl::expand/vl '(first
 						      (if (> a 10)
@@ -347,38 +347,127 @@
 						      second
 						      (setq a 0))))))
     (vl::remove-empty-states sm)
-    (vl::mark-go-targets sm)
-    (vl::coalesce-states sm)
-    (vl::connect-trailing-states sm (vl::initial-state sm) nil)
+    (vl::coalesce-if sm)
 
-    (is (equal (length (vl::state-machine-states sm)) 2))
-    (is (typep (vl::initial-state sm) 'vl::progn-state))
-    (is (typep (vl::successor-state sm (vl::initial-state sm)) 'vl::go-state))))
+    (is (equal (length (vl::state-machine-states sm)) 3))
+    (is (typep (vl::initial-state sm) 'vl::progn-state))))
 
 
-(test test-tagbody-coalesce-progn-jump-target
-  "Test we don't coalesce jump targets."
+(test test-tagbody-coalesce-if-then-only
+  "Test we can coalesce IF states with no else branch."
   (let ((sm (vl::build-state-machine (vl::expand/vl '(first
 						      (if (> a 10)
-							  (setq b 1)
-							  (tagbody
-							   will
-							     (incf b)
-							     (if (> b 10)
-								 (go wont))
-							   might
-							     (incf c)
-							     (go will)
-							   wont
-							     (decf a)))
-
+							  (progn
+							    (setq b 1)
+							    (setq a 0)))
 						      second
-						      (setq a 0))))))
+						      (setq a 1))))))
     (vl::remove-empty-states sm)
-    (vl::mark-go-targets sm)
-    ;;(vl::coalesce-states sm)
+    (vl::remove-go-through-states sm)
+    (vl::coalesce-if sm)
 
-    sm)
+    (is (equal (length (vl::state-machine-states sm)) 3))
+    (is (typep (vl::initial-state sm) 'vl::progn-state))))
+
+
+(test test-tagbody-coalesce-if-nested
+  "Test that we can expand nested IF forms."
+  (let ((sm (vl::build-state-machine (vl::expand/vl '(first
+						      (if (> a 10)
+							  (if (< b 20)
+							      (setq b 1)
+							      (setq b 2))
+							  (setq b 3))
+						      second
+						      (setq a 1))))))
+    (vl::remove-empty-states sm)
+    (vl::coalesce-if sm)
+
+    (is (equal (length (vl::state-machine-states sm)) 3))
+    (is (typep (vl::initial-state sm) 'vl::progn-state))))
+
+
+(test test-tagbody-coalesce-if-nested-sm
+  "Test that we can expand nested IF forms that contain a nested state machine."
+  (let ((sm (vl::build-state-machine (vl::expand/vl '(first
+						      (if (> a 10)
+							  (if (< b 20)
+							      (setq b 1)
+							      (tagbody
+							       countdown
+								 (if (> a 0)
+								     (progn
+								       (decf a)
+								       (go countdown)))))
+							  (setq b 3))
+						      (setq c 99)
+						      second
+						      (setq a 1))))))
+    (vl::remove-empty-states sm)
+    (vl::remove-go-through-states sm)
+    (vl::coalesce-progn-progn sm)
+    (vl::coalesce-if sm)
+
+    (is (equal (length (vl::state-machine-states sm)) 5))
+    (is (typep (vl::initial-state sm) 'vl::progn-state))
+    (is (not (null (filter (vl::jsstate-machine-states sm)
+			   (rcurry #'typep 'vl::if-state)))))))
+
+
+(test test-tagbody-coalesce-if-shared-arm
+  "Test we don't over-coalesce arms."
+  (let ((sm (vl::build-state-machine (vl::expand/vl '(first
+						      (if (> a 10)
+							  (go third)
+							  (progn
+							    (setq a 10)
+							    (setq b 20)))
+						      (setq c 99)
+						      (go third)
+						      second
+						      (incf a)
+						      (go first)
+						      third
+						      (setq b 34)
+						      (go first))))))
+    (vl::remove-empty-states sm)
+    (vl::remove-go-through-states sm)
+    (vl::coalesce-progn-progn sm)
+    (vl::coalesce-if sm)
+
+    (is (equal (length (vl::state-machine-states sm)) 5))
+    (is (typep (vl::initial-state sm) 'vl::if-state))
+    (is (not (null (filter (vl::state-machine-states sm)
+			   (rcurry #'typep 'vl::if-state)))))))
+
+
+(test test-tagbody-coalesce-case
+  "Test we can coalesce CASE forms."
+  (let ((sm (vl::build-state-machine (vl::expand/vl '(first
+						      (case a
+							(0 12)
+							(1 (while (> b 20)
+								  (decf b))
+							   b)
+							(2 45)
+							(t (setq a 0)))
+						      (setq c 99)
+						      second
+						      (incf a)
+						      (go second))))))
+
+    (vl::remove-empty-states sm)
+    (vl::remove-go-through-states sm)
+    (vl::coalesce-progn-progn sm)
+    (vl::coalesce-case sm)
+
+    (is (equal (length (vl::state-machine-states sm)) 6))
+    (is (typep (vl::initial-state sm) 'vl::progn-state))
+    (is (null (filter (vl::state-machine-states sm)
+		      (rcurry #'typep 'vl::case-state))))
+    (is (not (null (filter (vl::state-machine-states sm)
+			   (rcurry #'typep 'vl::if-state)))))
+    )
   )
 
 
@@ -404,25 +493,25 @@
     (vl::remove-empty-states sm)
     (vl::remove-go-through-states sm)
     (vl::coalesce-progn-progn sm)
-    (vl::coalesce-progn-go sm)
+    (vl::coalesce-if sm)
     (vl::remove-unreachable-states sm)
 
-    (is (= (length (vl::state-machine-states sm)) 2)))
+    (is (= (length (vl::state-machine-states sm)) 2))))
 
 
 ;;; ---------- Transformation ----------
 
-  (test test-tagbody-simple-infinite
-    "Test we can generate the simplest infinite loop."
-    (let ((p (vl::expand/vl '(let (out
-				   (counter 1))
-			      (declare (type (unsigned-byte 8) out counter))
-			      (tagbody
-			       initial
-				 (go initial))))))
+(test test-tagbody-simple-infinite
+  "Test we can generate the simplest infinite loop."
+  (let ((p (vl::expand/vl '(let (out
+				 (counter 1))
+			    (declare (type (unsigned-byte 8) out counter))
+			    (tagbody
+			     initial
+			       (go initial))))))
 
-      (vl::typecheck p)
-      (is (vl::elaborate-state-machines p)))))
+    (vl::typecheck p)
+    (is (vl::elaborate-state-machines p))))
 
 
 (test test-tagbody-simple-looping
@@ -544,33 +633,6 @@
     (is (contains-form-p '(setq c 2) p))))
 
 
-(let ((p (vl::expand/vl '(tagbody
-			  rx-check-start
-			  (if (0= a)
-			      (if (0= b)
-				  (progn
-				    ;; starting pulse is still zero
-				    (setq c 1)
-				    (go rx-sample-bits))
-
-				  ;; starting pulse has disappeared, error
-				  (go rx-error))
-
-			      (go rx-check-start))
-
-			  rx-sample-bits
-			  (setq c 2)
-			  (go rx-check-start)
-
-			  rx-error
-			  (go rx-error)))))
-
-  (vl::build-state-machine (cdr p)))
-
-
-
-
-
 
 (test test-tagbody-nested-in-then-conditional
   "Test we can compile a state machine within the then arm of a conditional."
@@ -580,21 +642,19 @@
 			      (tagbody
 			       initial-state
 				 (if a
-				     ;; (while (> a b)
-				     ;;		    (incf b))
 				     (tagbody
 				      s1
 					(if (> a b)
 					    (progn
 					      (setf b (+ b 1))
 					      (go s1))
-					    (go s2)))
-				     )
+					    (go s2))))
 			       s2
 				 (setq a (+ a 12))
+				 (go initial-state)
 			       return-state
 				 (incf a)
-				 (go initial-state)
+				 (go jump-state)
 			       jump-state
 				 (setq a (+ b 1))
 				 (if (> a b)
@@ -617,6 +677,7 @@
 				     (while (> a b)
 					    (incf b)))
 				 (setq a (+ a 12))
+				 (go jump-state)
 			       return-state
 				 (incf a)
 				 (go initial-state)
@@ -742,46 +803,138 @@
       (is (vl::synthesise/vl q)))))
 
 
+;;; ---------- Realistically-sized examplse ----------
+
 (test test-tagbody-alu
   "Test whether an ALU gets synthesised properly.
 
 This is a RISC-V ALU that should synthesise to a combinatorial
 block (i.e., a single state) that keeps running."
   (let* ((p (vl::expand/vl '(tagbody
-			     (case funct3
-			       (#2r000
-				(if (logand (bref funct7 5)
-					    (bref instr 5))
-				    (setq aluOut (- aluIn1 aluIn2))
-				    (setq aluOut (+ aluIn1 aluIn2))))
+			     (forever
+			      (case funct3
+				(#2r000
+				 (if (logand (bref funct7 5)
+					     (bref instr 5))
+				     (setq aluOut (- aluIn1 aluIn2))
+				     (setq aluOut (+ aluIn1 aluIn2))))
 
-			       (#2r001
-				(setq aluOut (<< aluIn1 shamt)))
+				(#2r001
+				 (setq aluOut (<< aluIn1 shamt)))
 
-			       (#2r010
-				(setq aluOut (< (the 'signed-byte aluIn1)
-						(the 'signed-byte aluIn2)))) ;; signed
+				(#2r010
+				 (setq aluOut (< (the 'signed-byte aluIn1)
+						 (the 'signed-byte aluIn2)))) ;; signed
 
-			       (#2r011
-				(setq aluOut (< aluIn1 aluIn2))) ;; unsigned
+				(#2r011
+				 (setq aluOut (< aluIn1 aluIn2))) ;; unsigned
 
-			       (#2r100
-				(setq aluOut (logxor aluIn1 aluIn2)))
+				(#2r100
+				 (setq aluOut (logxor aluIn1 aluIn2)))
 
-			       (#2r101
-				(if (bref funct7 5)
-				    (setq aluOut (>> (the 'signed-byte aluIn1) shamt)) ;; sign-extended
-				    (setq aluOut (>> aluIn1 shamt)))) ;; unsigned
+				(#2r101
+				 (if (bref funct7 5)
+				     (setq aluOut (>> (the 'signed-byte aluIn1) shamt)) ;; sign-extended
+				     (setq aluOut (>> aluIn1 shamt)))) ;; unsigned
 
-			       (#2r110
-				(setq aluOut (logior aluIn1 aluIn2)))
+				(#2r110
+				 (setq aluOut (logior aluIn1 aluIn2)))
 
-			       (#2r111
-				(setq aluOut (logand aluIn1 aluIn2))))))))
+				(#2r111
+				 (setq aluOut (logand aluIn1 aluIn2)))))))))
 
     (let ((sm (vl::build-state-machine (cdr p))))
-      ;; (vl::improve-state-machine sm)
+      (vl::improve-state-machine sm)
       ;; (is (= (length (vl::state-machine-states sm)) 1))
-      sm
+      (vl::synthesise-state-machine sm)
       ))
   )
+
+
+(test test-tagbody-instructions
+  "Test TAGBODY synthesis of a realistic processor core instruction loop."
+  (let ((p (vl::expand/vl '(tagbody
+			    instruction-fetch
+			    ;; check for reset
+			    ;; (when (not (asserted-p reset))
+			    ;;   (setq pc 0)
+			    ;;   (go instruction-fetch))
+			    (setq rd/wr 0)
+			    (setq addr pc)
+
+			    instruction-load
+			    ;; load and decode the instruction
+			    (setq instr read-data)
+
+			    register-fetch
+			    ;; fetch registers
+			    (setq rs1 (aref register-file rs1Id))
+			    (setq rs2 (aref register-file rs2Id))
+
+			    execute
+			    (if system-p
+				;; system instructions stop the core
+				(go stop)
+
+				;; set up load/store memory accesses
+				(cond (load-p
+				       (setq rd/wr 0)
+				       (setq addr load-store-addr))
+
+				      (store-p
+				       (setq rd/wr 1)
+				       (setq addr load-store-addr)
+				       (setq write-mask store-write-mask))
+
+				      (t
+				       (go writeback))))
+
+			    load/store-wait
+			    ;; perform any load/store operation
+
+			    writeback
+			    ;; write-back data to registers
+			    (when (and (not (or branch-p store-p))
+				       (0/= rdId))
+			      (setf (aref register-file rdId) (cond ((or JAL-p JALR-p)
+								     (+ pc 4))
+								    (LUI-p
+								     Uimm)
+								    (AUIPC-p
+								     (+ pc Uimm))
+								    (load-p
+								     load-data)
+								    (t
+								     aluOut))))
+
+			    ;; increment the PC according to the instruction class
+			    (let ((next-pc (cond ((and branch-p take-branch-p)
+						  (+ pc Bimm))
+						 (JAL-p
+						  (+ pc Jimm))
+						 (JALR-p
+						  (make-bitfields (bref alu-plus 31 :end 1) 0))
+						 (t
+						  (+ pc 4)))))
+			      (declare (type (unsigned-byte 32) next-pc))
+
+			      (setq pc next-pc))
+
+			    display
+			    ;; write the contents of X11 to the status LEDs
+			    (when (= rdId 11)
+			      (setq status (bref (aref register-file 11) 4 :width 5)))
+
+			    ;; next cycle
+			    (go instruction-fetch)
+
+			    stop
+			    ;; system instructions come here and halt the core
+			    (go stop)))))
+
+
+
+    (let ((sm (vl::build-state-machine (cdr p))))
+      (vl::improve-state-machine sm)
+
+      (is (= (length (vl::state-machine-states sm)) 9)))))
