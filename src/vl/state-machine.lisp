@@ -1160,7 +1160,7 @@ corresponding state body."
 		      ;; state machine has collapsed to a single state, return it
 		      (progn
 			(log:debug "State machine has collapsed to a combinatorial block")
-			(break)
+
 			;; elaborate to get rid of any GO forms (which will be
 			;; optimised away because there's no state machine)
 			(elaborate-state-machines synth))
