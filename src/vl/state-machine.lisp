@@ -1172,8 +1172,10 @@ corresponding state body."
 					      ,synth))))
 
 			;; elaborate the GO forms in the state machine
+			;; We remove the outer environment so that the state
+			;; variable and state machine variables aren't propagated
 			(log:debug "Elaborating GO forms in state machine")
-			(cddr (elaborate-state-machines p))))))
+			(caddr (elaborate-state-machines p))))))
 
 	    (if (and newenv
 		     (not (null (get-frame-names newenv))))
