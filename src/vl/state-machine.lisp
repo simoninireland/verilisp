@@ -1156,37 +1156,33 @@ corresponding state body."
 	(destructuring-bind (state-variable synth)
 	    (synthesise-state-machine sm)
 
-	  (if (null state-variable)
-	      ;; state machine has collapsed to a single state, return it
-	      (progn
-		(log:debug "State machine has collapsed to a combinatorial block")
+	  (let ((q (if (null state-variable)
+		      ;; state machine has collapsed to a single state, return it
+		      (progn
+			(log:debug "State machine has collapsed to a combinatorial block")
+			(break)
+			;; elaborate to get rid of any GO forms (which will be
+			;; optimised away because there's no state machine)
+			(elaborate-state-machines synth))
 
-		;; elaborate to get rid of any GO forms (which will be
-		;; optimised away because there's no state machine)
-		(elaborate-state-machines synth))
+		      ;; wrap a new environment around the synthesised code
+		      ;; to hold the state and state machine variables
+		      (let ((p (add-frames `(let ((tagbody-state-machine ,sm)
+						  (tagbody-state-variable ,state-variable))
+					      ,synth))))
 
-	      ;; wrap a new environment around the synthesised code
-	      ;; to hold the state and state machine variables
-	      (let ((p (add-frames `(let ((tagbody-state-machine ,sm)
-					  (tagbody-state-variable ,state-variable))
-				      ,synth))))
+			;; elaborate the GO forms in the state machine
+			(log:debug "Elaborating GO forms in state machine")
+			(cddr (elaborate-state-machines p))))))
 
-		;; elaborate the GO forms in the state machine
-		(let ((q (elaborate-state-machines p)))
+	    (if (and newenv
+		     (not (null (get-frame-names newenv))))
+		;; wrap the floated variables around the state machine
+		`(let ,newenv
+		   ,q)
 
-		  ;; remove the outermost environment (containing the
-		  ;; state and state machine variables) that shouldn't
-		  ;; be propagated to later passes and wrap the variable
-		  ;; environment around the now-elaborated body
-		  (if (and newenv
-			   (not (null (get-frame-names newenv))))
-		      ;; wrap the floated variables around the state machine
-		      `(let ,newenv
-			 ,@(cddr q))
-
-		      ;; no locally-declared variables in body
-		      (with-implicit-progn
-			  (cddr q)))))))))))
+		;; no locally-declared variables in body
+		q)))))))
 
 
 ;;; ---------- GO ----------

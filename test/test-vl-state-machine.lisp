@@ -809,45 +809,51 @@
 
 This is a RISC-V ALU that should synthesise to a combinatorial
 block (i.e., a single state) that keeps running."
-  (let* ((p (vl::expand/vl '(tagbody
-			     (forever
-			      (case funct3
-				(#2r000
-				 (if (logand (bref funct7 5)
-					     (bref instr 5))
-				     (setq aluOut (- aluIn1 aluIn2))
-				     (setq aluOut (+ aluIn1 aluIn2))))
+  (let* ((p (vl::expand/vl '(let (instr
+				  funct3 funct7
+				  aluIn1 aluIn2 aluOut shamt)
+			     (declare
+			      (width 32 instr aluIn1 aluIn2 aluOut)
+			      (width 3 funct3)
+			      (width 7 funct7)
+			      (width 5 shamt))
+			     (tagbody
+				(forever
+				 (case funct3
+				   (#2r000
+				    (if (logand (bref funct7 5)
+						(bref instr 5))
+					(setq aluOut (- aluIn1 aluIn2))
+					(setq aluOut (+ aluIn1 aluIn2))))
 
-				(#2r001
-				 (setq aluOut (<< aluIn1 shamt)))
+				   (#2r001
+				    (setq aluOut (<< aluIn1 shamt)))
 
-				(#2r010
-				 (setq aluOut (< (the 'signed-byte aluIn1)
-						 (the 'signed-byte aluIn2)))) ;; signed
+				   (#2r010
+				    (setq aluOut (< (the 'signed-byte aluIn1)
+						    (the 'signed-byte aluIn2)))) ;; signed
 
-				(#2r011
-				 (setq aluOut (< aluIn1 aluIn2))) ;; unsigned
+				   (#2r011
+				    (setq aluOut (< aluIn1 aluIn2))) ;; unsigned
 
-				(#2r100
-				 (setq aluOut (logxor aluIn1 aluIn2)))
+				   (#2r100
+				    (setq aluOut (logxor aluIn1 aluIn2)))
 
-				(#2r101
-				 (if (bref funct7 5)
-				     (setq aluOut (>> (the 'signed-byte aluIn1) shamt)) ;; sign-extended
-				     (setq aluOut (>> aluIn1 shamt)))) ;; unsigned
+				   (#2r101
+				    (if (bref funct7 5)
+					(setq aluOut (>> (the 'signed-byte aluIn1) shamt)) ;; sign-extended
+					(setq aluOut (>> aluIn1 shamt)))) ;; unsigned
 
-				(#2r110
-				 (setq aluOut (logior aluIn1 aluIn2)))
+				   (#2r110
+				    (setq aluOut (logior aluIn1 aluIn2)))
 
-				(#2r111
-				 (setq aluOut (logand aluIn1 aluIn2)))))))))
+				   (#2r111
+				    (setq aluOut (logand aluIn1 aluIn2))))))))))
 
-    (let ((sm (vl::build-state-machine (cdr p))))
+    (let ((sm (vl::build-state-machine (cdr (cddr p)))))
       (vl::improve-state-machine sm)
-      ;; (is (= (length (vl::state-machine-states sm)) 1))
-      (vl::synthesise-state-machine sm)
-      ))
-  )
+
+      (is (= (length (vl::state-machine-states sm)) 1)))))
 
 
 (test test-tagbody-instructions
