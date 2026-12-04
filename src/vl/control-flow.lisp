@@ -95,19 +95,24 @@ The type is the type of the last form."
 
 
 (defun simplify-progn-body (body)
-  "Simplify the body of a PROGN or implied PROGN block."
+  "Simplify the body of a PROGN or implied PROGN block.
+
+Any nil values are removed by this process."
   (foldr (lambda (l arg)
-	   (if (and (listp arg)
-		    (eql (car arg) 'progn))
-	       (append l (cdr arg))
-	       (append l (list arg))))
-	 body
-	 '()))
+	   (cond ((null arg)
+		  l)
+		 ((and (listp arg)
+		       (eql (car arg) 'progn))
+		  (append l (cdr arg)))
+		 (t
+		  (append l (list arg)))))
+	 body '()))
 
 
 (defpassmethod simplify-progn (progn &rest body)
   (let ((newbody (mapcar #'simplify-progn body)))
-    (with-implicit-progn (simplify-progn-body newbody))))
+    (with-implicit-progn
+	(simplify-progn-body newbody))))
 
 
 (defpassmethod synthesise (progn &rest body)
