@@ -61,6 +61,7 @@
    #:symbol-macrolet/vl
    #:synthesise/vl
    #:forget/vl
+   #:reset/vl
    #:clear-global-environment
    #:get-module
    #:get-module-interface

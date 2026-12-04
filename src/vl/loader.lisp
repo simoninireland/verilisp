@@ -273,3 +273,8 @@ into the final bitstream from within the FPGA toolchain."
   "Forget the macro or module NAME from the global environment."
   (in-global-environment
     (forget-variable name)))
+
+
+(defun reset/vl ()
+  "Reset Verilisp to its initial state, forgetting everything that's been added in this session."
+  (clear-global-environment))

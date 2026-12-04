@@ -170,6 +170,7 @@
    #:typecheck/vl
    #:transform/vl
    #:synthesise/vl
+   #:reset/vl
 
    ;; base conditions
    #:vl-condition
