@@ -639,7 +639,7 @@ BUILD-STATE-MACHINE and then remove them."
 
 	  ;; rewrite the initial state if that's the one that's been removed
 	  (when (eql (initial-state-label sm) sl)
-	    (log:debug "Initial state is now state ~a" ssl)
+	    (log:debug "Initial state changed from state ~a to state ~a" sl ssl)
 	    (setf (initial-state-label sm) ssl))
 
 	  ;; delete the state from the machine
@@ -706,16 +706,23 @@ with the state's target."
 	       (log:debug "Removed coalesced state ~a" ssl)
 	       (delete-state sm ss))))
 
-      (let ((progn-progn-states (filter (state-machine-states sm)
-					(lambda (s)
-					  (and (typep s 'progn-state)
-					       (let ((ss (successor-state sm s)))
-						 (and (typep ss 'progn-state)
-						      (singleton-jump-target-p sm (label ss)))))))))
+    ;; select adjacent PROGN states for which the second state is synthetic and
+    ;; not a target of any other jump
+    ;; (We don't coalesce non-synthetic states as this can change the programmer's
+    ;; intended timing behaviour, although that's generally not a robust way to enforce
+    ;; such constraints. The programmer didn't specify synthetic states by definition,
+    ;; so we're happy to have them removed.)
+    (let ((progn-progn-states (filter (state-machine-states sm)
+				      (lambda (s)
+					(and (typep s 'progn-state)
+					     (let ((ss (successor-state sm s)))
+					       (and (typep ss 'progn-state)
+						    (synthetic-p ss)
+						    (singleton-jump-target-p sm (label ss)))))))))
 
-	;; colasce the bodies of the PROGNs
-	(dolist (state progn-progn-states)
-	  (coalesce-progn state)))))
+      ;; colasce the bodies of the PROGNs
+      (dolist (state progn-progn-states)
+	(coalesce-progn state)))))
 
 
 (defun coalesce-if (sm)
@@ -738,6 +745,7 @@ The IF state becomes a PROGN state containing the appropriate IF form."
 
 	       ;; expand conditional arms
 	       ;; (This relies on the label of the arm state not changing)
+	       ;; TODO: Do the same for CASE forms?
 	       (when (and (typep ts 'if-state)
 			  (singleton-jump-target-p sm tl))
 		 (setq ts (if-to-progn ts)))
@@ -777,6 +785,14 @@ The IF state becomes a PROGN state containing the appropriate IF form."
 		 ;; change the IF to a PROGN
 		 (update-state sm new-state)
 
+		 ;; add any embedded jumps from the coalesced arms to the coalesced state
+		 (when tt
+		   (appendf (embedded-jump-target-state-labels new-state)
+			    (embedded-jump-target-state-labels ts)))
+		 (when et
+		   (appendf (embedded-jump-target-state-labels new-state)
+			    (embedded-jump-target-state-labels es)))
+
 		 ;; delete any now-unneeded arm states, and mark any retained as embedded jump targets
 		 (if tt
 		     (progn
@@ -798,7 +814,7 @@ The IF state becomes a PROGN state containing the appropriate IF form."
 				    (singleton-jump-target-p sm (label state)))))))
 
       ;; coalesce all the IF states, accounting for the fact that
-      ;; some may be pre-coalesced if they're diretly nested in other
+      ;; some may be pre-coalesced if they're directly nested in other
       ;; IF states
       (dolist (state if-states)
 	(if (typep state 'if-state)
@@ -852,6 +868,16 @@ The CASE state becomes a PROGN state containing the aporpriate CASE form."
 	       ;; change the CASE to a PROGN
 	       (update-state sm new-state)
 
+	       ;; add any embedded jumps from the coalesced arms to the new state
+	       (mapc (lambda (a)
+		       (destructuring-bind (val ns expanded-p)
+			   a
+			 (declare (ignore val))
+			 (if expanded-p
+			     (appendf (embedded-jump-target-state-labels new-state)
+				      (embedded-jump-target-state-labels ns)))))
+		     expanded-arms-alist)
+
 	       ;; delete any now-unneeded arm states, and mark any retained as embedded jump targets
 	       (dolist (arm expanded-arms-alist)
 		 (destructuring-bind (val ns expand-p)
@@ -873,7 +899,7 @@ The CASE state becomes a PROGN state containing the aporpriate CASE form."
 				       (singleton-jump-target-p sm (label state)))))))
 
       ;; coalesce all the CASE states, accounting for the fact that
-      ;; some may be pre-coalesced if they're diretly nested in other
+      ;; some may be pre-coalesced if they're directly nested in other
       ;; IF states
       (dolist (state case-states)
 	(if (typep state 'case-state)
@@ -885,18 +911,22 @@ The CASE state becomes a PROGN state containing the aporpriate CASE form."
 
 A state is unreachable if a traverse of the machine starting from its
 initial state does not reach it."
+  (declare (optimize debug))
+
   (let (visited
 	to-visit)
 
     (labels ((visit (l)
 	       (let ((state (state-machine-state-labelled sm l)))
 		 ;; mark state as visited
+		 (log:debug "State ~a marked as reachable" l)
 		 (appendf visited (list l))
 
 		 (let* ((fs (following-state-labels state))
-			(vs (set-difference (set-difference fs visited) to-visit)))
+			(vs (set-difference fs (union visited to-visit))))
 		   (unless (null vs)
 		     ;; mark the new nodes to be visited
+		     (log:debug "Queueing ~a to be visited" vs)
 		     (appendf to-visit vs))
 
 		   (unless (null to-visit)
