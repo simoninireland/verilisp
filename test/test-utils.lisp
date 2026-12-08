@@ -205,6 +205,50 @@
       (is (set-equal p2 '(3 5 6))))))
 
 
+;;; ---------- In-place set difference ----------
+
+(test test-in-place-set-difference-simple
+ "Test we can do in-place set difference on a simple variable."
+ (let ((s1 '(1 2 3 4 5))
+       (s2 '(1 4)))
+   (set-differencef s1 s2)
+   (is (set-equal s1 '(2 3 5)))))
+
+
+(test test-in-place-set-difference-test
+  "Test we can change the test operator."
+   (let ((s1 '(1 2 3 4 5))
+	 (s2 '("1" "4")))
+
+     ;; test with eql should do nothing
+     (set-differencef s1 s2)
+     (is (set-equal s1 '(1 2 3 5 4)))
+
+     ;; change test
+     (set-differencef s1 s2 :test (lambda (a b)
+				    (when (stringp a)
+				      (setq a (parse-integer a)))
+				    (when (stringp b)
+				      (setq b (parse-integer b)))
+				    (= a b)))
+   (is (set-equal s1 '(2 3 5)))))
+
+
+(test test-in-place-set-difference-array
+  "Test we can in-place set difference an array element."
+  (let ((a (make-array '(2)))
+	(s1 '(1 2 3 4 5))
+	(s2 '(1 4)))
+    (setf (aref a 0) s1)
+    (setf (aref a 1) s2)
+
+    (set-differencef (aref a 0) s2)
+    (is (set-equal s1 '(1 2 3 4 5)))
+    (is (set-equal s2 '(1 4)))
+    (is (set-equal (aref a 0) '(2 3 5)))
+    (is (set-equal (aref a 1) '(1 4)))))
+
+
 ;; ---------- Repetition ----------
 
 (test test-n-copies-atom

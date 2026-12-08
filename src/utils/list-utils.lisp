@@ -222,6 +222,25 @@ is IDENTITY, testing the values themselves."
   (foldr #'union sets '()))
 
 
+(defmacro set-differencef (place set &key (key #'identity) (test #'eql))
+  "Modify-macro forms of SET-DIFFERENCE, modifying the set at PLACE.
+
+After the operation only elkements of PLACE not in SET are retained.
+TEST and KEY can be used to specify the key and equality operations."
+  (if (symbolp place)
+      ;; simple place, update directly
+      `(setf ,place (set-difference ,place ,set :key ,key :test ,test))
+
+      ;; complex place, disassemble
+      (destructuring-bind (label underplace &rest args)
+	  place
+	(with-gensyms (templace diff)
+	  `(let* ((,templace ,underplace)
+		  (,diff (set-difference (,label ,templace ,@args) ,set
+					 :key ,key :test ,test)))
+	     (funcall #'(setf ,label) ,diff ,templace ,@args))))))
+
+
 ;;; ---------- Pairwise application across several sets ----------
 
 (defun pairwise (f l1 l2)

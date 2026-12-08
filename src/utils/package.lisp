@@ -38,6 +38,7 @@
    #:set-p
    #:duplicates
    #:union-all
+   #:set-differencef
    #:pairwise
    #:union2
    #:foldl
