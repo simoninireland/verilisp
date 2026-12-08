@@ -270,8 +270,8 @@ returned: this can be changed by defining the :DEFAULT argument."
 	;; property doesn't exist, return the default
 	default)
 
-      ;; name isn't declared, return default
-      default))
+      ;; name isn't declared, fail
+      (error 'unknown-variable :variable n :hint "Make sure the variable is in scope")))
 
 
 (defun set-environment-properties (n props env)
