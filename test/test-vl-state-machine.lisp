@@ -567,7 +567,7 @@
 
 				(setq out (+ out 1))))))))
     (vl::typecheck p)
-    (let ((q (vl::elaborate-state-machines p)))
+    (let ((q (vl::transform/vl p)))
       (is (contains-form-p '(setq counter (+ counter 1)) q) )
       (is (contains-form-p '(setq out (+ out 1)) q)))))
 
@@ -942,7 +942,7 @@ block (i.e., a single state) that keeps running."
     (let ((sm (vl::build-state-machine (cdr p))))
       (vl::improve-state-machine sm)
 
-      (is (= (length (vl::state-machine-states sm)) 8)))))
+      (is (= (length (vl::state-machine-states sm)) 5)))))
 
 
 (test test-tagbody-lots-of-nesting
@@ -973,3 +973,67 @@ block (i.e., a single state) that keeps running."
       (vl::improve-state-machine sm)
 
       (is (= (length (vl::state-machine-states sm)) 1)))))
+
+
+(with-new-frame
+  (let ((p (vl::expand/vl '(let ((mem (make-array '(256) :element-type '(unsigned-byte 32)))
+				 rd/wr word-addr read-data write-data write-mask)
+			    (tagbody
+			       (if (asserted-p rd/wr)
+				   ;; writing
+				   (with-bitfields ((b3 8) (b2 8) (b1 8) (b0 8))
+				     (aref mem word-addr)
+
+				     (with-bitfields ((d3 8) (d2 8) (d1 8) (d0 8))
+				       write-data
+
+				       (if (asserted-p (bref write-mask 0))
+					   (setf b0 d0)
+
+					   (if (asserted-p (bref write-mask 1))
+					       (setf b1 d1)
+
+					       (if (asserted-p (bref write-mask 2))
+						  (setf b2 d2)
+
+						  (if (asserted-p (bref write-mask 3))
+						    (setf b3 d3))))))))
+
+				   ;; reading
+			       (setf read-data (aref mem word-addr)))))))
+
+    (vl::typecheck p)
+    (let ((q (vl::transform/vl p)))
+      (vl::synthesise/vl q)
+      )))
+
+
+(with-new-frame
+  (let ((p (vl::expand/vl '(let ((mem (make-array '(256) :element-type '(unsigned-byte 32)))
+				 rd/wr word-addr read-data write-data write-mask)
+			    (tagbody
+			       (if (asserted-p rd/wr)
+				   ;; writing
+				   (with-bitfields ((b3 8) (b2 8) (b1 8) (b0 8))
+				     (aref mem word-addr)
+
+				     (with-bitfields ((d3 8) (d2 8) (d1 8) (d0 8))
+				       write-data
+
+				       (when (asserted-p (bref write-mask 0))
+					 (setf b0 d0))
+				       (when (asserted-p (bref write-mask 1))
+					 (setf b1 d1))
+				       (when (asserted-p (bref write-mask 2))
+					 (setf b2 d2))
+				       (when (asserted-p (bref write-mask 3))
+					 (setf b3 d3))))
+
+				   ;; reading
+				   (setf read-data (aref mem word-addr))))))))
+
+    (vl::typecheck p)
+    (let ((q (vl::transform/vl p)))
+      (vl::synthesise/vl q)
+      )
+    ))

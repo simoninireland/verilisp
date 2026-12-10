@@ -37,6 +37,7 @@
 A synthetic state is one that's been created by the compiler as part of
 state machine elaboration."
     :initform nil
+    :initarg :synthetic-p
     :reader synthetic-p))
   (:documentation "Abstract state in a state machine.
 
@@ -694,41 +695,44 @@ with the state's target."
 
 (defun coalesce-progn-progn (sm)
   "Coalesce adjacent PROGN states in SM where possible."
+  (declare (optimize debug))
+
   (flet ((coalesce-progn (state)
 	   (let* ((ss (successor-state sm state))
 		  (sl (label state))
-		    (ssl (label ss)))
+		  (ssl (label ss)))
 
-	       ;; add the body of the successor to the state's body
-	       (log:debug "Appended body of state ~a to state ~a" ssl sl)
-	       (mapc (curry #'append-to-body state) (progn-body ss))
+	     ;; add the body of the successor to the state's body
+	     (log:debug "Appended body of state ~a to state ~a" ssl sl)
+	     (mapc (curry #'append-to-body state) (progn-body ss))
 
-	       ;; change the successor to the successor's successor
-	       (log:debug "Changed successor of state ~a to state ~a" sl (successor-state-label ss))
-	       (setf (successor-state-label state)
-		     (successor-state-label ss))
+	     ;; change the successor to the successor's successor
+	     (log:debug "Changed successor of state ~a to state ~a" sl (successor-state-label ss))
+	     (setf (successor-state-label state)
+		   (successor-state-label ss))
 
-	       ;; change any jumps to the successor to jump to the state
-	       (dolist (s (jump-target-from-labels sm ssl))
-		 (log:debug "Replacing jump to coalesced state ~a from state ~a with jump to state ~a"
-			    ssl (label s) sl)
-		 (replace-jump-target s ssl sl))
+	     ;; change any jumps to the successor to jump to the state
+	     (dolist (s (jump-target-from-labels sm ssl))
+	       (log:debug "Replacing jump to coalesced state ~a from state ~a with jump to state ~a"
+			  ssl (label s) sl)
+	       (replace-jump-target s ssl sl))
 
+	     ;; union any embedded jump targets
+	     (unionf (embedded-jump-target-state-labels state)
+		     (embedded-jump-target-state-labels ss))
 
-	       ;; delete the coalesced state
-	       (log:debug "Removed coalesced state ~a" ssl)
-	       (delete-state sm ss))))
+	     ;; delete the coalesced state
+	     (log:debug "Removed coalesced state ~a" ssl)
+	     (delete-state sm ss))))
 
-    ;; select adjacent PROGN states for which the second state is synthetic and
+    ;; select adjacent PROGN states for which the second state is
     ;; not a target of any other jump
-    ;; (We don't coalesce non-synthetic states as this can change the programmer's
-    ;; intended timing behaviour, although that's generally not a robust way to enforce
-    ;; such constraints. The programmer didn't specify synthetic states by definition,
-    ;; so we're happy to have them removed.)
+    ;; TODO: If we have dependencies, we can probably remove the restriction
+    ;; on states being synthetic
     (let ((progn-progn-states (filter (state-machine-states sm)
 				      (lambda (s)
 					(and (typep s 'progn-state)
-					     (let ((ss (successor-state sm s)))
+					     (if-let ((ss (successor-state sm s)))
 					       (and (typep ss 'progn-state)
 						    (synthetic-p ss)
 						    (singleton-jump-target-p sm (label ss)))))))))
@@ -741,10 +745,6 @@ with the state's target."
 (defun coalesce-if (sm)
   "Coalesce the arms of an IF state if possible.
 
-The first (and possibly only) state in an arm can be coalesced if it is a
-singleton jump target. If both arms' initial states move to the same state, this
-can be made into the successor state.
-
 The IF state becomes a PROGN state containing the appropriate IF form."
   (declare (optimize debug))
 
@@ -753,10 +753,8 @@ The IF state becomes a PROGN state containing the appropriate IF form."
 
 	     (let* ((tl (then-state-label state))
 		    (ts (state-machine-state-labelled sm tl))
-		    tt
 		    (el (else-state-label state))
-		    (es (state-machine-state-labelled sm el))
-		    et)
+		    (es (state-machine-state-labelled sm el)))
 
 	       ;; expand conditional arms
 	       ;; (This relies on the label of the arm state not changing)
@@ -769,61 +767,83 @@ The IF state becomes a PROGN state containing the appropriate IF form."
 		 (setq es (if-to-progn es)))
 
 	       ;; check for possible coalescence
-	       (setq tt (and (singleton-jump-target-p sm tl)
-			     (typep ts 'progn-state)
-			     (not (reentrant-state-p ts))))
-	       (setq et (and (singleton-jump-target-p sm el)
-			     (typep es 'progn-state)
-			     (not (reentrant-state-p es))))
-	       (log:debug "Then arm state ~a of condition ~a (state ~a) ~a be coalesced"
-			  tl (if-condition state) (label state) (if tt "can" "cannot"))
-	       (log:debug "Else arm state ~a of condition ~a (state ~a) ~a be coalesced"
-			  el (if-condition state) (label state) (if et "can" "cannot"))
+	       (let* ((tt (and (singleton-jump-target-p sm tl)
+			       (typep ts 'progn-state)
+			       (not (reentrant-state-p ts))))
+		      (et (and (singleton-jump-target-p sm el)
+			       (typep es 'progn-state)
+			       (not (reentrant-state-p es))))
+		      (same-trailing-state (let ((sts (if tt
+							  (successor-state-label ts)
+							  tl)))
+					     (if (eql (if et
+							  (successor-state-label es)
+							  el)
+						      sts)
+						 sts))))
+		 (log:debug "Then arm state ~a of condition ~a (state ~a) ~a be coalesced"
+			    tl (if-condition state) (label state) (if tt "can" "cannot"))
+		 (log:debug "Else arm state ~a of condition ~a (state ~a) ~a be coalesced"
+			    el (if-condition state) (label state) (if et "can" "cannot"))
+		 (when same-trailing-state
+		   (log:debug "Arms fall through to the same state (state ~a)" same-trailing-state))
 
-	       ;; construct the body code
-	       (let* ((tform (if tt
-				 (body ts)
-				 `((go ,tl))))
-		      (eform (if et
-				 (body es)
-				 `((go ,el))))
-		      (cform `((if ,(if-condition state)
-				   ,(with-implicit-progn
-				      tform)
-				   ,(with-implicit-progn
-				      eform))))
+		 ;; construct the body code
+		 (let* ((tform (if same-trailing-state
+				   (if tt
+				       (progn-body ts))
+				   (if tt
+				       (body ts)
+				       `((go ,tl)))))
+			(eform (if same-trailing-state
+				   (if et
+				       (progn-body es))
+				   (if et
+				       (body es)
+				       `((go ,el)))))
+			(cform `((if ,(if-condition state)
+				     ,(with-implicit-progn
+					tform)
+				     ,(with-implicit-progn
+					eform))))
 
-		      ;; do not create new state :in sm as it will
-		      ;; be added by UPDATE-STATE below
-		      (new-state (make-instance 'progn-state
-						:label (label state)
-						:body cform)))
+			;; do not create new state :in sm as it will
+			;; be added by UPDATE-STATE below
+			(new-state (make-instance 'progn-state
+						  :label (label state)
+						  :synthetic-p  (synthetic-p state)
+						  :body cform
+						  :successor-state-label same-trailing-state)))
 
-		 ;; change the IF to a PROGN
-		 (update-state sm new-state)
+		   ;; change the IF to a PROGN
+		   ;; Since all links between states go via labels, this avoids
+		   ;; the need to REPLACE-JUMP-TARGET and then DELETE-STATE
+		   (update-state sm new-state)
 
-		 ;; delete any now-unneeded arm states, and mark any embedded jump targets
-		 (if tt
-		     (progn
+		   ;; delete any now-unneeded arm states, and mark any embedded jump targets
+		   (if tt
+		       (progn
+			 (unionf (embedded-jump-target-state-labels new-state)
+				 (set-difference (following-state-labels ts) (safe-list same-trailing-state)))
+			 (log:debug "Removed coalesced then arm state ~a" tl)
+			 (delete-state sm ts))
+
+		       ;; retain the then arm as an embedded jump target
 		       (unionf (embedded-jump-target-state-labels new-state)
-			       (following-state-labels ts))
-		       (log:debug "Removed coalesced then arm state ~a" tl)
-		       (delete-state sm ts))
+			       (set-difference (list tl) (safe-list same-trailing-state))))
+		   (if et
+		       (progn
+			 (unionf (embedded-jump-target-state-labels new-state)
+				 (set-difference (following-state-labels es) (safe-list same-trailing-state)))
+			 (log:debug "Removed coalesced else arm state ~a" el)
+			 (delete-state sm es))
 
-		     ;; retain the then arm as an embedded jump target
-		     (unionf (embedded-jump-target-state-labels new-state) (list tl)))
-		 (if et
-		     (progn
+		       ;; retain the else arm as an embedded jump target
 		       (unionf (embedded-jump-target-state-labels new-state)
-			       (following-state-labels es))
-		       (log:debug "Removed coalesced else arm state ~a" el)
-		       (delete-state sm es))
+			       (set-difference (list el) (safe-list same-trailing-state))))
 
-		     ;; retain the else arm as an embedded jump target
-		     (unionf (embedded-jump-target-state-labels new-state) (list el)))
-
-		 ;; return the new state
-		 new-state))))
+		   ;; return the new state
+		   new-state)))))
 
     (let ((if-states (filter (state-machine-states sm)
 			     (lambda (state)
@@ -878,6 +898,7 @@ The CASE state becomes a PROGN state containing the aporpriate CASE form."
 		    ;; be added by UPDATE-STATE below
 		    (new-state (make-instance 'progn-state
 					      :label (label state)
+					      :synthetic-p  (synthetic-p state)
 					      :body cform)))
 
 
@@ -984,9 +1005,10 @@ timing behaviour."
   (remove-go-through-states sm)
 
   ;; coalesce states
-  (coalesce-progn-progn sm)
+  (coalesce-progn-progn sm)   ;; first time for explicit adjacent PROGNs
   (coalesce-if sm)
   (coalesce-case sm)
+  (coalesce-progn-progn sm)   ;; again to coalesce any coalesced conditionals
 
   ;; remove any unreachable states
   (remove-unreachable-states sm)
@@ -1123,6 +1145,25 @@ corresponding state body."
       (compute-dependencies (with-implicit-progn b)))))
 
 
+(defun elaborate-go-forms (sm state-variable form)
+  "Elaborate the GO forms in FORMS
+
+This adds a frame with variables holding the state machine SM and its STATE-VARIABLE
+that are used to elaborate GO forms.
+
+STATE-VARIABLE will be NIL if FORM is combinatorial, and therefore has no states
+to record."
+  (let ((p (add-frames `(let ((tagbody-state-machine ,sm)
+			      (tagbody-state-variable ,state-variable))
+			  ,form))))
+
+    ;; elaborate the GO forms in the state machine
+    ;; We remove the outer environment so that the state
+    ;; variable and state machine variables aren't propagated
+    (log:debug "Elaborating GO forms in state machine")
+    (caddr (elaborate-state-machines p))))
+
+
 (defpassmethod elaborate-state-machines (tagbody &rest body)
   (declare (optimize debug))
 
@@ -1156,27 +1197,7 @@ corresponding state body."
 	(destructuring-bind (state-variable synth)
 	    (synthesise-state-machine sm)
 
-	  (let ((q (if (null state-variable)
-		      ;; state machine has collapsed to a single state, return it
-		      (progn
-			(log:debug "State machine has collapsed to a combinatorial block")
-
-			;; elaborate to get rid of any GO forms (which will be
-			;; optimised away because there's no state machine)
-			(elaborate-state-machines synth))
-
-		      ;; wrap a new environment around the synthesised code
-		      ;; to hold the state and state machine variables
-		      (let ((p (add-frames `(let ((tagbody-state-machine ,sm)
-						  (tagbody-state-variable ,state-variable))
-					      ,synth))))
-
-			;; elaborate the GO forms in the state machine
-			;; We remove the outer environment so that the state
-			;; variable and state machine variables aren't propagated
-			(log:debug "Elaborating GO forms in state machine")
-			(caddr (elaborate-state-machines p))))))
-
+	  (let ((q (elaborate-go-forms sm state-variable synth)))
 	    (if (and newenv
 		     (not (null (get-frame-names newenv))))
 		;; wrap the floated variables around the state machine
